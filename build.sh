@@ -30,9 +30,9 @@ xcodebuild \
   -sdk iphoneos \
   -derivedDataPath "$OUT/dd" \
   -destination 'generic/platform=iOS' \
-  CODE_SIGNING_ALLOWED=NO \
-  CODE_SIGNING_REQUIRED=NO \
-  CODE_SIGN_IDENTITY="" \
+  CODE_SIGNING_ALLOWED=YES \
+  CODE_SIGNING_REQUIRED=YES \
+  CODE_SIGN_IDENTITY="-" \
   ONLY_ACTIVE_ARCH=NO \
   build
 
