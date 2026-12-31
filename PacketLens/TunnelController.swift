@@ -141,4 +141,104 @@ final class TunnelController: ObservableObject {
             }
         }
     }
+
+    // MARK: - 自检
+
+    struct DiagResult {
+        var proxyRunning = false
+        var port = 0
+        var bypassCount = 0
+        var storagePath = ""
+        var httpOK = false
+        var httpsOK = false
+        var httpsError: String?
+        var lines: [String] = []
+    }
+
+    /// 一段话自检：扩展在不在、代理通不通、HTTPS 能不能解。
+    /// 用户报"没网 / 抓不到"时，这三条直接定位到哪一环断了。
+    func diagnose() async -> DiagResult {
+        var result = DiagResult()
+
+        if let data = await sendMessage("status"),
+           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            result.proxyRunning = obj["proxyRunning"] as? Bool ?? false
+            result.port = obj["port"] as? Int ?? 0
+            result.bypassCount = (obj["bypassHosts"] as? [String])?.count ?? 0
+            result.lines.append("扩展：\(result.proxyRunning ? "已运行" : "未运行")，端口 \(result.port)")
+            if let storage = obj["storage"] as? String {
+                result.storagePath = storage
+                result.lines.append("扩展存储：\(storage)")
+            }
+            let flowCount = obj["flows"] as? Int ?? 0
+            result.lines.append("扩展已记录：\(flowCount) 条")
+            if let failed = obj["failedHosts"] as? [String: Int], !failed.isEmpty {
+                result.lines.append("解密失败域名：\(failed.count) 个")
+            }
+        } else {
+            result.lines.append("扩展：没有响应（隧道没起来或已崩溃）")
+        }
+
+        let port = result.port == 0 ? 8888 : result.port
+
+        result.httpOK = await probe(scheme: "http", host: "www.baidu.com", port: port)
+        result.lines.append("HTTP 链路：\(result.httpOK ? "正常" : "不通")")
+
+        let https = await probeHTTPS(port: port)
+        result.httpsOK = https.ok
+        result.httpsError = https.error
+        result.lines.append("HTTPS 解密：\(https.ok ? "正常" : (https.error ?? "失败"))")
+
+        return result
+    }
+
+    private func proxyConfig(port: Int) -> [AnyHashable: Any] {
+        [
+            "HTTPEnable": 1,
+            "HTTPProxy": "127.0.0.1",
+            "HTTPPort": port,
+            "HTTPSEnable": 1,
+            "HTTPSProxy": "127.0.0.1",
+            "HTTPSPort": port
+        ]
+    }
+
+    private func probe(scheme: String, host: String, port: Int) async -> Bool {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 8
+        cfg.connectionProxyDictionary = proxyConfig(port: port)
+        let session = URLSession(configuration: cfg)
+        guard let url = URL(string: "\(scheme)://\(host)/") else { return false }
+        do {
+            let (_, resp) = try await session.data(from: url)
+            return ((resp as? HTTPURLResponse)?.statusCode ?? 0) > 0
+        } catch {
+            return false
+        }
+    }
+
+    private func probeHTTPS(port: Int) async -> (ok: Bool, error: String?) {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 10
+        cfg.connectionProxyDictionary = proxyConfig(port: port)
+        let session = URLSession(configuration: cfg)
+        guard let url = URL(string: "https://www.baidu.com/") else { return (false, "URL 无效") }
+        do {
+            let (_, resp) = try await session.data(from: url)
+            return (((resp as? HTTPURLResponse)?.statusCode ?? 0) > 0, nil)
+        } catch {
+            let ns = error as NSError
+            let hint = "证书未信任" + "(\(ns.code))"
+            return (false, hint)
+        }
+    }
+
+    /// 只转发不解密：证书出问题时的救急开关，打开后网络立刻恢复，但抓不到 HTTPS 内容
+    func setBypassAll(_ on: Bool) async {
+        _ = await sendMessage("bypassAll:\(on ? "1" : "0")")
+    }
+
+    func addBypass(_ host: String) async {
+        _ = await sendMessage("bypassAdd:\(host)")
+    }
 }

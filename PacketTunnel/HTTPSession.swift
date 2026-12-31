@@ -41,9 +41,20 @@ final class HTTPSession {
 
     func start() {
         connection.stateUpdateHandler = { [weak self] state in
+            guard let self = self else { return }
             switch state {
-            case .failed, .cancelled:
-                self?.shutdown()
+            case .ready:
+                self.receive()
+                self.drain()
+            case .failed:
+                // TLS 握手失败最常见的原因：CA 没被信任，或 App 做了证书固定。
+                // 记一笔，同一域名连挂三次就自动改走直通，别把人家 App 彻底掐死。
+                if self.scheme == "https" {
+                    TLSFrontendManager.shared.markFailure(self.host)
+                }
+                self.shutdown()
+            case .cancelled:
+                self.shutdown()
             default:
                 break
             }
@@ -55,16 +66,14 @@ final class HTTPSession {
             drain()
         } else {
             connection.start(queue: queue)
-            connection.stateUpdateHandler = { [weak self] state in
-                switch state {
-                case .ready:
-                    self?.receive()
-                    self?.drain()
-                case .failed, .cancelled:
-                    self?.shutdown()
-                default:
-                    break
-                }
+        }
+
+        // 握手完成却一直没请求上来：多半是客户端拒了我们的证书（用户还没装 CA），
+        // 十秒后补记一次失败。
+        queue.asyncAfter(deadline: .now() + 10) { [weak self] in
+            guard let self = self else { return }
+            if self.scheme == "https", self.currentHead == nil, !self.busy, !self.closed {
+                TLSFrontendManager.shared.markFailure(self.host)
             }
         }
     }
@@ -93,6 +102,15 @@ final class HTTPSession {
 
     private func drain() {
         guard !busy, !closed else { return }
+
+        // 客户端无视 ALPN 硬发 HTTP/2 前言：这一路我们解析不了，
+        // 直接把这个域名标记成直通，免得它从此一直打不开。
+        if inboundBuffer.starts(with: Data("PRI * HTTP/2.0".utf8)) {
+            TLSFrontendManager.shared.markFailure(host)
+            shutdown()
+            return
+        }
+
         guard let head = HTTPParser.parseHead(from: inboundBuffer) else { return }
 
         let parts = head.startLine.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)

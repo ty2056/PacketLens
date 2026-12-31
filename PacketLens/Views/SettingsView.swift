@@ -8,6 +8,9 @@ struct SettingsView: View {
     @State private var showClearConfirm = false
     @State private var storageText = "-"
     @State private var showAbout = false
+    @State private var diagLines: [String] = []
+    @State private var diagRunning = false
+    @State private var bypassAll = false
 
     var body: some View {
         NavigationView {
@@ -47,6 +50,52 @@ struct SettingsView: View {
                     Text("隧道")
                 } footer: {
                     Text("开启后系统会提示添加 VPN 配置，点「允许」并验证面容/密码即可。")
+                }
+
+                // 诊断
+                Section {
+                    Button {
+                        runDiag()
+                    } label: {
+                        HStack {
+                            Text("运行自检")
+                                .font(.system(size: 14))
+                            Spacer()
+                            if diagRunning {
+                                ProgressView()
+                            }
+                        }
+                    }
+
+                    if !diagLines.isEmpty {
+                        VStack(alignment: .leading, spacing: 5) {
+                            ForEach(diagLines, id: \.self) { line in
+                                Text(line)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundColor(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+
+                    Toggle(isOn: $bypassAll) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("只转发不解密")
+                                .font(.system(size: 14))
+                            Text("证书出问题、或者某个 App 一开抓包就没网时打开。网络立刻恢复，代价是看不到 HTTPS 内容。")
+                                .font(.system(size: 11))
+                                .foregroundColor(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .onChange(of: bypassAll) { newValue in
+                        Task { await tunnel.setBypassAll(newValue) }
+                    }
+                } header: {
+                    Text("诊断")
+                } footer: {
+                    Text("开了抓包手机没网、或者列表一直空着，先跑一次自检，能直接看出是代理没通、证书没信任、还是隧道没起来。")
                 }
 
                 // 显示
@@ -142,6 +191,17 @@ struct SettingsView: View {
                 .font(.system(size: 11))
                 .foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func runDiag() {
+        diagRunning = true
+        Task {
+            let result = await tunnel.diagnose()
+            await MainActor.run {
+                diagLines = result.lines
+                diagRunning = false
+            }
         }
     }
 

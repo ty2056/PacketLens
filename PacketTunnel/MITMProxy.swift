@@ -18,25 +18,71 @@ final class MITMProxy {
 
     private init() {}
 
-    func start(port: UInt16 = 8888) throws {
+    static func makeError(_ message: String, code: Int = -1) -> NSError {
+        NSError(domain: "PacketLens", code: code,
+                userInfo: [NSLocalizedDescriptionKey: message])
+    }
+
+    /// 启动本地代理。
+    ///
+    /// 只有在 listener 真正 .ready 之后才回调成功：还没 ready 就把系统代理指过来，
+    /// 等于把整机流量灌进黑洞（就是"开了抓包全手机没网"）。
+    func start(port: UInt16, completion: @escaping (Result<UInt16, Error>) -> Void) {
         stop()
 
         let params = NWParameters.tcp
         params.allowLocalEndpointReuse = true
-        params.acceptLocalOnly = true
+        // 关键：这里绝对不能设 acceptLocalOnly。
+        // 系统代理的连接来自别的 App，在扩展进程里会被判成"非本地"而整个拒掉，
+        // 表现就是"开了抓包全机断网 + 一个包都抓不到"。
         if let tcp = params.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options {
             tcp.noDelay = true
         }
 
         guard let nwPort = NWEndpoint.Port(rawValue: port) else {
-            throw NSError(domain: "PacketLens", code: -1,
-                          userInfo: [NSLocalizedDescriptionKey: "端口无效"])
+            completion(.failure(MITMProxy.makeError("端口无效")))
+            return
         }
 
-        let listener = try NWListener(using: params, on: nwPort)
+        // 显式绑定到 127.0.0.1 而不是 0.0.0.0：VPN 激活后
+        // 其他 App 发往 127.0.0.1:port 的连接只有绑定 loopback 才能稳定接住。
+        params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: nwPort)
 
-        listener.stateUpdateHandler = { state in
+        let listener: NWListener
+        do {
+            listener = try NWListener(using: params)
+        } catch {
+            completion(.failure(error))
+            return
+        }
+
+        let lock = NSLock()
+        var settled = false
+        // 只允许结算一次：ready / failed / 超时，谁先到算谁
+        let settle: (Result<UInt16, Error>) -> Void = { [weak self] result in
+            lock.lock()
+            let already = settled
+            settled = true
+            lock.unlock()
+            guard !already else { return }
+            if case .success(let p) = result {
+                self?.listenPort = p
+            }
+            completion(result)
+        }
+
+        listener.stateUpdateHandler = { [weak self] state in
             os_log("proxy listener -> %{public}@", log: mitmLog, type: .info, String(describing: state))
+            switch state {
+            case .ready:
+                settle(.success(port))
+            case .failed(let error):
+                self?.listener?.cancel()
+                self?.listener = nil
+                settle(.failure(error))
+            default:
+                break
+            }
         }
 
         listener.newConnectionHandler = { connection in
@@ -45,7 +91,10 @@ final class MITMProxy {
 
         listener.start(queue: queue)
         self.listener = listener
-        self.listenPort = port
+
+        queue.asyncAfter(deadline: .now() + 4) {
+            settle(.failure(MITMProxy.makeError("代理监听超时（端口 \(port) 可能被占用）")))
+        }
     }
 
     func stop() {
@@ -64,6 +113,8 @@ final class MITMPlainSession {
     private var tunneling = false
     private var inner: NWConnection?
     private var handedOff = false
+    private var tunnelHost = ""
+    private var tunnelPort = 443
 
     init(connection: NWConnection) {
         self.connection = connection
@@ -141,14 +192,30 @@ final class MITMPlainSession {
     private func startTunnel(target: String) {
         tunneling = true
 
-        guard let (host, _) = URLTools.parseHostPort(target, defaultPort: 443) else {
+        // 关键：CONNECT 这段请求头到这里就作废了，绝不能跟着后面的 TLS 字节流一起转发。
+        // 之前没清，上游收到的第一坨数据是明文 CONNECT 头 —— 握手立刻失败，
+        // 表现就是"开了抓包所有 HTTPS 全断，而且一条都抓不到"。
+        buffer.removeAll(keepingCapacity: false)
+
+        guard let (host, targetPort) = URLTools.parseHostPort(target, defaultPort: 443) else {
             teardown()
+            return
+        }
+        tunnelHost = host
+        tunnelPort = targetPort
+
+        // 直通判定：这个域名被标成"只转发不解密"时就不要做 MITM。
+        // 证书没被信任、或者目标 App 做了证书固定（pinning）时解密必然失败，
+        // 硬解密的后果是那个 App 完全连不上网——比抓不到包更糟。
+        if TLSFrontendManager.shared.isBypassed(host) {
+            os_log("直通 %{public}@:%{public}@", log: mitmLog, type: .info, host, String(targetPort))
+            passthrough(host: host, port: targetPort)
             return
         }
 
         guard let tlsPort = TLSFrontendManager.shared.port(for: host) else {
-            os_log("无法为 %{public}@ 创建 TLS 前端", log: mitmLog, type: .error, host)
-            teardown()
+            os_log("无法为 %{public}@ 创建 TLS 前端，降级为直通", log: mitmLog, type: .error, host)
+            passthrough(host: host, port: targetPort)
             return
         }
 
@@ -162,19 +229,40 @@ final class MITMPlainSession {
         })
     }
 
-    private func connectInner(tlsPort: UInt16) {
-        let params = NWParameters.tcp
-        params.allowLocalEndpointReuse = true
-        if let tcp = params.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options {
-            tcp.noDelay = true
-        }
+    /// 不解密，原样把字节转发到目标端口。
+    /// 保命通道：宁可不抓，也不能让 App 断网。
+    private func passthrough(host: String, port: Int) {
+        let ack = Data("HTTP/1.1 200 Connection Established\r\nProxy-Agent: PacketLens\r\n\r\n".utf8)
+        connection.send(content: ack, completion: .contentProcessed { [weak self] error in
+            guard let self = self, error == nil else {
+                self?.teardown()
+                return
+            }
+            guard let nwPort = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else {
+                self.teardown()
+                return
+            }
+            self.connectUpstream(host: host, port: nwPort)
+        })
+    }
 
+    private func connectInner(tlsPort: UInt16) {
         guard let port = NWEndpoint.Port(rawValue: tlsPort) else {
             teardown()
             return
         }
+        connectUpstream(host: "127.0.0.1", port: port)
+    }
 
-        let inner = NWConnection(host: "127.0.0.1", port: port, using: params)
+    private func connectUpstream(host: String, port: NWEndpoint.Port) {
+        let params = NWParameters.tcp
+        params.allowLocalEndpointReuse = true
+        if let tcp = params.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options {
+            tcp.noDelay = true
+            tcp.connectionTimeout = 15
+        }
+
+        let inner = NWConnection(host: NWEndpoint.Host(host), port: port, using: params)
         self.inner = inner
 
         inner.stateUpdateHandler = { [weak self] state in
@@ -254,11 +342,74 @@ final class TLSFrontendManager {
     private var order: [UInt16] = []
     private var cursor: UInt16 = 18888
 
+    /// 手动加进直通名单的域名（只转发、不解密）
+    private var bypassHosts = Set<String>()
+    /// 解密失败计数：同一域名连挂 3 次就自动进直通，先保住网
+    private var failureCount: [String: Int] = [:]
+    /// 全局只转发模式：证书没装好时的救命开关
+    private var bypassAll = false
+
     private let basePort: UInt16 = 18888
     private let maxPort: UInt16 = 28888
     private let maxListeners = 200
 
     private init() {}
+
+    // MARK: - 直通（不解密）判定
+
+    func isBypassed(_ host: String) -> Bool {
+        queue.sync {
+            let key = host.lowercased()
+            if bypassAll || bypassHosts.contains(key) { return true }
+            return (failureCount[key] ?? 0) >= 3
+        }
+    }
+
+    /// 某域名解密/转发失败时记一笔，连续失败就自动降级成直通，避免把 App 彻底掐死
+    func markFailure(_ host: String) {
+        queue.async {
+            let key = host.lowercased()
+            let n = (self.failureCount[key] ?? 0) + 1
+            self.failureCount[key] = n
+            if n == 3 {
+                os_log("域名 %{public}@ 连续解密失败，自动切直通", log: mitmLog, type: .error, key)
+                if let port = self.hostToPort[key] {
+                    self.listeners[port]?.cancel()
+                    self.listeners[port] = nil
+                    self.hostToPort[key] = nil
+                }
+            }
+        }
+    }
+
+    func addBypass(_ host: String) {
+        queue.sync { _ = self.bypassHosts.insert(host.lowercased()) }
+    }
+
+    func removeBypass(_ host: String) {
+        queue.sync {
+            self.bypassHosts.remove(host.lowercased())
+            self.failureCount[host.lowercased()] = 0
+        }
+    }
+
+    func setBypassAll(_ on: Bool) {
+        queue.sync { self.bypassAll = on }
+    }
+
+    func bypassSnapshot() -> (all: Bool, hosts: [String], failed: [String: Int]) {
+        queue.sync {
+            (bypassAll, bypassHosts.sorted(), failureCount.filter { $0.value > 0 })
+        }
+    }
+
+    func clearBypass() {
+        queue.sync {
+            bypassHosts.removeAll()
+            failureCount.removeAll()
+            bypassAll = false
+        }
+    }
 
     func port(for host: String) -> UInt16? {
         queue.sync {
@@ -316,7 +467,7 @@ final class TLSFrontendManager {
 
         let params = NWParameters(tls: tlsOptions, tcp: tcpOptions)
         params.allowLocalEndpointReuse = true
-        params.acceptLocalOnly = true
+        // 同样不设 acceptLocalOnly：MITMPlainSession 是以普通客户端身份连进来的
 
         guard let nwPort = NWEndpoint.Port(rawValue: port),
               let listener = try? NWListener(using: params, on: nwPort) else {
@@ -329,7 +480,7 @@ final class TLSFrontendManager {
 
         listener.stateUpdateHandler = { state in
             if case .failed = state {
-                os_log("TLS listener %{public}d failed", log: mitmLog, type: .error, port)
+                os_log("TLS listener %{public}@ failed", log: mitmLog, type: .error, String(port))
             }
         }
 

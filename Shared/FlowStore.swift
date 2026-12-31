@@ -49,6 +49,11 @@ public final class FlowStore {
 
     // MARK: - 路径
 
+    /// 数据实际落在哪（诊断用）：能直接看出来 App 和扩展是不是共用一份
+    public var storagePath: String {
+        containerDirectory?.path ?? "不可用"
+    }
+
     public var flowsDirectory: URL? {
         guard let base = containerDirectory else { return nil }
         let dir = base.appendingPathComponent("flows", isDirectory: true)
