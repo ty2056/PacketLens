@@ -331,14 +331,14 @@ final class MITMPlainSession {
         acknowledged = true
 
         let ack = Data("HTTP/1.1 200 Connection Established\r\nProxy-Agent: PacketLens\r\n\r\n".utf8)
-        connection.send(content: ack) { [weak self] error in
+        connection.send(content: ack, completion: .contentProcessed { [weak self] error in
             guard let self = self else { return }
             if error != nil {
                 self.teardown()
                 return
             }
             self.pipeBothWays()
-        }
+        })
     }
 
     // MARK: - 双向转发
