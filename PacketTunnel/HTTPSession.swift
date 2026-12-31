@@ -166,7 +166,7 @@ final class HTTPSession {
             let tcp = NWProtocolTCP.Options()
             tcp.noDelay = true
             tcp.connectionTimeout = 15
-            params = NWParameters(tcp: tcp)
+            params = NWParameters(tls: nil, tcp: tcp)
         }
 
         guard let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else {
