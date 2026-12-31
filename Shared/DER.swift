@@ -136,6 +136,10 @@ enum OID {
     static let rsaEncryption        = "1.2.840.113549.1.1.1"
     static let sha256WithRSA        = "1.2.840.113549.1.1.11"
 
+    static let ecPublicKey          = "1.2.840.10045.2.1"
+    static let prime256v1           = "1.2.840.10045.3.1.7"
+    static let ecdsaWithSHA256      = "1.2.840.10045.4.3.2"
+
     static let basicConstraints     = "2.5.29.19"
     static let keyUsage             = "2.5.29.15"
     static let extendedKeyUsage     = "2.5.29.37"

@@ -152,6 +152,7 @@ final class TunnelController: ObservableObject {
         var httpOK = false
         var httpsOK = false
         var httpsError: String?
+        var caSuspect = false
         var lines: [String] = []
     }
 
@@ -170,8 +171,25 @@ final class TunnelController: ObservableObject {
                 result.storagePath = storage
                 result.lines.append("扩展存储：\(storage)")
             }
+            if let report = obj["storageReport"] as? String {
+                result.lines.append("存储落点：\(report)")
+            }
             let flowCount = obj["flows"] as? Int ?? 0
-            result.lines.append("扩展已记录：\(flowCount) 条")
+            let localCount = FlowStore.shared.countAll()
+            result.lines.append("扩展已记录：\(flowCount) 条，App 可见：\(localCount) 条")
+            if flowCount > 0 && localCount == 0 {
+                result.lines.append("存储不互通：点「从扩展同步记录」把数据拉过来")
+            }
+            result.caSuspect = obj["caSuspect"] as? Bool ?? false
+            if result.caSuspect {
+                result.lines.append("根证书可能未被信任：已全局直通（装好证书后点「重新尝试解密」）")
+            }
+            if let frontends = obj["frontends"] as? Int, frontends > 0 {
+                result.lines.append("解密前端：\(frontends) 个域名")
+            }
+            if let stray = obj["strayPackets"] as? Int, stray > 0 {
+                result.lines.append("异常：隧道收到 \(stray) 个 IP 包（路由排除没生效）")
+            }
             if let failed = obj["failedHosts"] as? [String: Int], !failed.isEmpty {
                 result.lines.append("解密失败域名：\(failed.count) 个")
             }
@@ -236,6 +254,23 @@ final class TunnelController: ObservableObject {
     /// 只转发不解密：证书出问题时的救急开关，打开后网络立刻恢复，但抓不到 HTTPS 内容
     func setBypassAll(_ on: Bool) async {
         _ = await sendMessage("bypassAll:\(on ? "1" : "0")")
+    }
+
+    /// 装好证书之后按一下：清掉所有失败判定，重新尝试解密
+    func resetDecisions() async {
+        _ = await sendMessage("bypassClear")
+    }
+
+    /// 跨进程目录不通时的后路：通过隧道会话把记录拉过来，写进 App 自己看得见的地方
+    @discardableResult
+    func pullFlows(limit: Int = 600) async -> Int {
+        guard let data = await sendMessage("flows:\(limit)") else { return 0 }
+        guard let flows = try? JSONDecoder().decode([CapturedFlow].self, from: data), !flows.isEmpty else {
+            return 0
+        }
+        FlowStore.shared.ingest(flows)
+        FlowStore.shared.notifyUpdate()
+        return flows.count
     }
 
     func addBypass(_ host: String) async {

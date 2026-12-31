@@ -11,6 +11,8 @@ struct SettingsView: View {
     @State private var diagLines: [String] = []
     @State private var diagRunning = false
     @State private var bypassAll = false
+    @State private var syncNote = ""
+    @State private var syncing = false
 
     var body: some View {
         NavigationView {
@@ -65,6 +67,44 @@ struct SettingsView: View {
                                 ProgressView()
                             }
                         }
+                    }
+
+                    Button {
+                        Task {
+                            await tunnel.resetDecisions()
+                            await MainActor.run { diagLines = ["已清除解密失败判定，正在重新尝试解密"] }
+                        }
+                    } label: {
+                        Text("重新尝试解密")
+                            .font(.system(size: 14))
+                    }
+
+                    Button {
+                        syncing = true
+                        Task {
+                            let n = await tunnel.pullFlows()
+                            await MainActor.run {
+                                syncing = false
+                                syncNote = n > 0 ? "已从扩展同步 \(n) 条记录" : "扩展里暂时没有记录"
+                                model.reload()
+                                updateStorage()
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            Text("从扩展同步记录")
+                                .font(.system(size: 14))
+                            Spacer()
+                            if syncing {
+                                ProgressView()
+                            }
+                        }
+                    }
+
+                    if !syncNote.isEmpty {
+                        Text(syncNote)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(.secondary)
                     }
 
                     if !diagLines.isEmpty {
@@ -155,7 +195,7 @@ struct SettingsView: View {
                     HStack {
                         Text("版本").font(.system(size: 14))
                         Spacer()
-                        Text("1.0.0").font(.system(size: 13, design: .monospaced)).foregroundColor(.secondary)
+                        Text("3.0.0").font(.system(size: 13, design: .monospaced)).foregroundColor(.secondary)
                     }
                     HStack {
                         Text("引擎").font(.system(size: 14))

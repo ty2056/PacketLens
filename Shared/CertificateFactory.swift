@@ -13,7 +13,10 @@ final class CertificateFactory {
     private var caKey: SecKey?
     private var caCert: SecCertificate?
     private var caCertDER: Data?
-    private let lock = NSLock()
+    // 必须是可重入锁：identity(for:) 持锁后会调用同样加锁的 ensureRootCA()。
+    // 早先这里是 NSLock —— 同一线程二次加锁直接死锁，而且发生位置是「第一次给域名签证书」，
+    // 于是整个代理队列在第一个 HTTPS 连接上就卡死：回不了 200、连接不断开、一个包都抓不到。
+    private let lock = NSRecursiveLock()
 
     // 叶子证书缓存：host -> (cert, key, identity, expire)
     private var leafCache: [String: LeafEntry] = [:]
@@ -111,7 +114,10 @@ final class CertificateFactory {
         let ca = try ensureRootCA()
         guard let signingKey = caKey else { throw CertError.caNotReady }
 
-        let leafKey = try Self.generateRSAKey()
+        // 叶子证书用 ECDSA P-256：RSA 2048 每个域名都要生成一次密钥，
+        // 几十个域名就是几十次大数运算，扩展进程很容易被系统按内存上限掐掉。
+        // EC 的密钥生成是微秒级，签出来的证书体积也小一半。
+        let leafKey = try Self.generateECKey()
         let now = Date()
         let notAfter = now.addingTimeInterval(60 * 60 * 24 * 397) // Apple 上限 398 天
 
@@ -180,7 +186,9 @@ final class CertificateFactory {
         let keyAttrs: [String: Any] = [
             kSecClass as String: kSecClassKey,
             kSecAttrApplicationTag as String: Data(tag.utf8),
-            kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
+            kSecAttrKeyType as String: (Self.keyKind(of: key) == .ec
+                ? (kSecAttrKeyTypeECSECPrimeRandom as String)
+                : (kSecAttrKeyTypeRSA as String)),
             kSecValueData as String: keyData,
             kSecReturnRef as String: true
         ]
@@ -220,6 +228,31 @@ final class CertificateFactory {
 
     // MARK: - 密钥
 
+    enum KeyKind {
+        case rsa
+        case ec
+    }
+
+    static func keyKind(of key: SecKey) -> KeyKind {
+        guard let attrs = SecKeyCopyAttributes(key) as? [String: Any],
+              let type = attrs[kSecAttrKeyType as String] as? String else {
+            return .rsa
+        }
+        return type == (kSecAttrKeyTypeECSECPrimeRandom as String) ? .ec : .rsa
+    }
+
+    static func generateECKey() throws -> SecKey {
+        let attrs: [String: Any] = [
+            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrKeySizeInBits as String: 256
+        ]
+        var error: Unmanaged<CFError>?
+        guard let key = SecKeyCreateRandomKey(attrs as CFDictionary, &error) else {
+            throw CertError.keyGenerationFailed(error?.takeRetainedValue())
+        }
+        return key
+    }
+
     static func generateRSAKey(bits: Int = 2048) throws -> SecKey {
         let attrs: [String: Any] = [
             kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
@@ -253,14 +286,16 @@ final class CertificateFactory {
                                  hosts: [String]?,
                                  subjectKeyID: Data?) throws -> Data {
 
-        guard let spki = subjectPublicKeyInfo(for: publicKey) else {
+        let subjectKind = Self.keyKind(of: publicKey)
+        guard let spki = subjectPublicKeyInfo(for: publicKey, kind: subjectKind) else {
             throw CertError.publicKeyExportFailed
         }
 
-        let sigAlg = DER.sequence([
-            DER.oid(OID.sha256WithRSA),
-            DER.null()
-        ])
+        // 签名算法看的是**签名者**（CA）的密钥类型，跟主体公钥类型无关
+        let issuerKind = Self.keyKind(of: signingKey)
+        let sigAlg: Data = (issuerKind == .rsa)
+            ? DER.sequence([DER.oid(OID.sha256WithRSA), DER.null()])
+            : DER.sequence([DER.oid(OID.ecdsaWithSHA256)])
 
         // 有效期
         let validity = DER.sequence([
@@ -293,11 +328,15 @@ final class CertificateFactory {
                 DER.boolean(true),
                 DER.octetString(DER.sequence([]))
             ]))
-            // keyUsage: critical, digitalSignature | keyEncipherment -> bit0, bit2 -> 0b10100000 = 0xA0
+            // keyUsage: critical
+            // EC 只能做签名（0x80 / unusedBits 7）；RSA 还要 keyEncipherment（0xA0 / unusedBits 5）
+            let keyUsageBits: (Data, UInt8) = (subjectKind == .ec)
+                ? (Data([0x80]), 7)
+                : (Data([0xA0]), 5)
             extensions.append(DER.sequence([
                 DER.oid(OID.keyUsage),
                 DER.boolean(true),
-                DER.octetString(DER.bitString(Data([0xA0]), unusedBits: 5))
+                DER.octetString(DER.bitString(keyUsageBits.0, unusedBits: keyUsageBits.1))
             ]))
             // extKeyUsage: serverAuth
             extensions.append(DER.sequence([
@@ -346,9 +385,13 @@ final class CertificateFactory {
         let tbs = DER.sequence(tbsItems)
 
         // 签名
+        let signatureAlgorithm: SecKeyAlgorithm = (issuerKind == .rsa)
+            ? .rsaSignatureMessagePKCS1v15SHA256
+            : .ecdsaSignatureMessageX962SHA256
+
         var error: Unmanaged<CFError>?
         guard let signature = SecKeyCreateSignature(signingKey,
-                                                    .rsaSignatureMessagePKCS1v15SHA256,
+                                                    signatureAlgorithm,
                                                     tbs as CFData,
                                                     &error) as Data? else {
             throw CertError.signingFailed(error?.takeRetainedValue())
@@ -362,13 +405,23 @@ final class CertificateFactory {
     }
 
     /// SecKey -> SubjectPublicKeyInfo DER
-    static func subjectPublicKeyInfo(for key: SecKey) -> Data? {
-        guard let pub = SecKeyCopyPublicKey(key) else { return nil }
-        guard let pkcs1 = SecKeyCopyExternalRepresentation(pub, nil) as Data? else { return nil }
-        return DER.sequence([
-            DER.sequence([DER.oid(OID.rsaEncryption), DER.null()]),
-            DER.bitString(pkcs1)
-        ])
+    static func subjectPublicKeyInfo(for key: SecKey, kind: KeyKind) -> Data? {
+        guard let pub = SecKeyCopyPublicKey(key),
+              let raw = SecKeyCopyExternalRepresentation(pub, nil) as Data? else { return nil }
+
+        switch kind {
+        case .rsa:
+            return DER.sequence([
+                DER.sequence([DER.oid(OID.rsaEncryption), DER.null()]),
+                DER.bitString(raw)
+            ])
+        case .ec:
+            return DER.sequence([
+                DER.sequence([DER.oid(OID.ecPublicKey), DER.oid(OID.prime256v1)]),
+                // EC 的公钥外部表示就是 X9.62 未压缩点（04 || X || Y），正是 SPKI 需要的位串
+                DER.bitString(raw)
+            ])
+        }
     }
 
     /// 从证书里取 subjectKeyIdentifier（简化：取 SHA1(SPKI) 前 20 字节）
@@ -412,7 +465,9 @@ final class CertificateFactory {
             return nil
         }
         let attrs: [String: Any] = [
-            kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
+            kSecAttrKeyType as String: (Self.keyKind(of: key) == .ec
+                ? (kSecAttrKeyTypeECSECPrimeRandom as String)
+                : (kSecAttrKeyTypeRSA as String)),
             kSecAttrKeyClass as String: kSecAttrKeyClassPrivate
         ]
         var error: Unmanaged<CFError>?

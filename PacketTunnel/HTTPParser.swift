@@ -1,21 +1,26 @@
 import Foundation
 import Compression
 
-/// HTTP/1.1 增量解析器
+/// HTTP/1.1 解析 + 分帧 + 消息重建。
+///
+/// 这一层的核心原则：**客户端看到的分帧必须和上游完全一致**。
+/// 代理只允许改「头部里不该出网的字段」和「请求行形态」，
+/// 绝不允许把 chunked 解成裸数据再配一个 chunked 头（那会让任何客户端解析失败）。
 enum HTTPParser {
 
     static let headerTerminator = Data("\r\n\r\n".utf8)
+    static let maxHeadSize = 64 * 1024
 
-    // MARK: - Body 长度策略
+    // MARK: - 分帧
 
-    enum BodyLength {
+    enum BodyFraming: Equatable {
         case none
         case fixed(Int)
         case chunked
         case untilClose
     }
 
-    // MARK: - 解析结果
+    // MARK: - 头部
 
     struct Head {
         var startLine: String
@@ -23,16 +28,39 @@ enum HTTPParser {
         var headLength: Int          // 含结尾空行的字节数
 
         func value(_ name: String) -> String? {
-            headers.first { $0.name.lowercased() == name.lowercased() }?.value
+            let target = name.lowercased()
+            for h in headers where h.name.lowercased() == target {
+                return h.value
+            }
+            return nil
         }
+
+        func has(_ name: String) -> Bool {
+            value(name) != nil
+        }
+    }
+
+    struct RequestLine {
+        var method: String
+        var target: String
     }
 
     // MARK: - 解析头部
 
     static func parseHead(from buffer: Data) -> Head? {
-        guard let range = buffer.range(of: headerTerminator) else { return nil }
+        // 只在头部上限范围内找结束标记：
+        // 缓冲区里可能已经躺着几十 MB 的 body，全量 search 每收一段就扫一遍，退化成 O(n²)。
+        let searchLength = min(buffer.count, maxHeadSize + headerTerminator.count)
+        guard searchLength > 0 else { return nil }
+        let searchRange = buffer.startIndex..<(buffer.startIndex + searchLength)
+
+        guard let range = buffer.range(of: headerTerminator, options: [], in: searchRange) else { return nil }
+        let headBytes = range.lowerBound - buffer.startIndex
+        guard headBytes <= maxHeadSize else { return nil }
+
         let headData = buffer.subdata(in: buffer.startIndex..<range.lowerBound)
-        guard let text = String(data: headData, encoding: .utf8) ?? String(data: headData, encoding: .isoLatin1) else {
+        guard let text = String(data: headData, encoding: .utf8)
+                ?? String(data: headData, encoding: .isoLatin1) else {
             return nil
         }
 
@@ -54,10 +82,26 @@ enum HTTPParser {
         return Head(startLine: startLine, headers: headers, headLength: headLength)
     }
 
-    // MARK: - 判断 body 长度
+    static func requestLine(_ head: Head) -> RequestLine? {
+        let parts = head.startLine.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+        guard parts.count >= 2 else { return nil }
+        return RequestLine(method: String(parts[0]).uppercased(), target: String(parts[1]))
+    }
 
-    static func bodyLength(for head: Head, isResponse: Bool, requestMethod: String?) -> BodyLength {
-        // 无 body 的状态码
+    static func statusCode(from startLine: String) -> Int? {
+        let parts = startLine.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+        guard parts.count >= 2 else { return nil }
+        return Int(parts[1])
+    }
+
+    static func isInformational(_ status: Int?) -> Bool {
+        guard let status = status else { return false }
+        return (100...199).contains(status) && status != 101
+    }
+
+    // MARK: - 判定 body 分帧
+
+    static func framing(for head: Head, isResponse: Bool, requestMethod: String?) -> BodyFraming {
         if isResponse {
             if let code = statusCode(from: head.startLine) {
                 if code == 204 || code == 304 || (100...199).contains(code) {
@@ -73,23 +117,61 @@ enum HTTPParser {
             return .chunked
         }
 
-        if let cl = head.value("content-length"), let n = Int(cl.trimmingCharacters(in: .whitespaces)) {
-            return .fixed(max(0, n))
+        if let cl = head.value("content-length"),
+           let n = Int(cl.trimmingCharacters(in: .whitespaces)), n >= 0 {
+            return .fixed(n)
         }
 
-        // 响应没有长度标识：读到连接关闭；请求没有 body
+        // 响应没有任何长度标识 → 只能读到上游关闭；请求没有 → 就是没有内容
         return isResponse ? .untilClose : .none
     }
 
-    static func statusCode(from startLine: String) -> Int? {
-        let parts = startLine.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
-        guard parts.count >= 2 else { return nil }
-        return Int(parts[1])
+    // MARK: - 请求行形态
+
+    /// 代理收到的是 absolute-form（`GET http://host/path HTTP/1.1`），
+    /// 上游只接受 origin-form（`GET /path HTTP/1.1`）。
+    /// 原样转发 absolute-form 会被一部分源站当成非法请求直接断开。
+    static func originForm(_ target: String) -> String {
+        let lower = target.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+            if let url = URL(string: target) {
+                var path = url.path.isEmpty ? "/" : url.path
+                if let query = url.query, !query.isEmpty {
+                    path += "?" + query
+                }
+                return path
+            }
+            // URL 解析不了时手工切：scheme://authority/path?query
+            guard let schemeRange = target.range(of: "://") else { return target }
+            let rest = target[schemeRange.upperBound...]
+            guard let slash = rest.firstIndex(of: "/") else { return "/" }
+            let path = String(rest[slash...])
+            return path.isEmpty ? "/" : path
+        }
+        if target.hasPrefix("/") || target == "*" {
+            return target
+        }
+        // authority-form（CONNECT）或异常形态，原样带过去
+        return target
     }
 
-    // MARK: - Chunked 解码
+    /// 从绝对地址里取出 host / port（明文 HTTP 转发用）
+    static func absoluteTargetHostPort(_ target: String, defaultPort: Int) -> (host: String, port: Int)? {
+        let lower = target.lowercased()
+        guard lower.hasPrefix("http://") || lower.hasPrefix("https://") else { return nil }
+        if let url = URL(string: target), let h = url.host {
+            return (h, url.port ?? defaultPort)
+        }
+        guard let schemeRange = target.range(of: "://") else { return nil }
+        var rest = String(target[schemeRange.upperBound...])
+        if let slash = rest.firstIndex(of: "/") {
+            rest = String(rest[rest.startIndex..<slash])
+        }
+        return URLTools.parseHostPort(rest, defaultPort: defaultPort)
+    }
 
-    /// 从 buffer 中解析 chunked body。
+    // MARK: - Chunked 解码（整块解析，用于抓取展示）
+
     /// - Returns: (解出的数据, 消费的字节数)，数据不完整返回 nil
     static func parseChunked(from buffer: Data) -> (body: Data, consumed: Int)? {
         var result = Data()
@@ -97,22 +179,21 @@ enum HTTPParser {
         let bytes = [UInt8](buffer)
 
         while true {
-            // 找 chunk size 行
             guard let lineEnd = findCRLF(bytes, from: offset) else { return nil }
             let sizeLineBytes = Array(bytes[offset..<lineEnd])
             guard let sizeLine = String(bytes: sizeLineBytes, encoding: .utf8) else { return nil }
             let sizeToken = sizeLine.split(separator: ";").first.map(String.init) ?? sizeLine
-            guard let size = Int(sizeToken.trimmingCharacters(in: .whitespaces), radix: 16) else { return nil }
+            guard let size = Int(sizeToken.trimmingCharacters(in: .whitespaces), radix: 16), size >= 0 else {
+                return nil
+            }
 
             let dataStart = lineEnd + 2
 
             if size == 0 {
-                // 结尾：0\r\n 然后是 trailer，最后 \r\n
                 var cursor = dataStart
-                // trailer 可能有多行
                 while true {
                     guard let eol = findCRLF(bytes, from: cursor) else { return nil }
-                    if eol == cursor {   // 空行结束
+                    if eol == cursor {
                         return (result, eol + 2)
                     }
                     cursor = eol + 2
@@ -135,18 +216,243 @@ enum HTTPParser {
         return nil
     }
 
-    // MARK: - 重建消息
+    // MARK: - 增量 chunked 扫描
 
-    static func serialize(head: Head, body: Data, overrideHeaders: [HeaderPair]? = nil) -> Data {
-        var out = Data(head.startLine.utf8)
-        out.append(Data("\r\n".utf8))
-        let headers = overrideHeaders ?? head.headers
-        for h in headers {
-            out.append(Data("\(h.name): \(h.value)\r\n".utf8))
+    /// 流式转发时不做解码（原始 chunk 字节要原样给客户端），
+    /// 只需要知道「这条消息到哪个字节结束」，剩下的字节属于下一条响应。
+    final class ChunkedScanner {
+
+        private enum State {
+            case size
+            case data(Int)
+            case dataCRLF
+            case trailer
         }
-        out.append(Data("\r\n".utf8))
-        out.append(body)
+
+        private var state: State = .size
+        private var lineBuffer: [UInt8] = []
+
+        struct Result {
+            let consumed: Int
+            let finished: Bool
+        }
+
+        func feed(_ data: Data) -> Result {
+            var consumed = 0
+
+            let finished: Bool = data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Bool in
+                guard let base = raw.baseAddress else { return false }
+                let bytes = base.assumingMemoryBound(to: UInt8.self)
+                let total = raw.count
+                var i = 0
+
+                while i < total {
+                    switch state {
+                    case .size:
+                        let b = bytes[i]
+                        i += 1
+                        if b == 0x0A {
+                            var line = lineBuffer
+                            if line.last == 0x0D { line.removeLast() }
+                            lineBuffer.removeAll(keepingCapacity: true)
+                            let text = String(decoding: line, as: UTF8.self)
+                            let token = text.split(separator: ";").first.map(String.init) ?? text
+                            let hex = token.trimmingCharacters(in: .whitespaces)
+                            guard let size = Int(hex, radix: 16), size >= 0 else {
+                                consumed = i
+                                return true
+                            }
+                            state = (size == 0) ? .trailer : .data(size)
+                        } else if lineBuffer.count < 64 {
+                            lineBuffer.append(b)
+                        } else {
+                            consumed = i
+                            return true
+                        }
+
+                    case .data(let remain):
+                        let available = total - i
+                        if available < remain {
+                            state = .data(remain - available)
+                            i = total
+                        } else {
+                            i += remain
+                            state = .dataCRLF
+                        }
+
+                    case .dataCRLF:
+                        let b = bytes[i]
+                        i += 1
+                        // 正常是 \r\n，容忍裸 \n
+                        if b == 0x0A { state = .size }
+
+                    case .trailer:
+                        let b = bytes[i]
+                        i += 1
+                        if b == 0x0A {
+                            if lineBuffer.isEmpty {
+                                consumed = i
+                                return true
+                            }
+                            lineBuffer.removeAll(keepingCapacity: true)
+                        } else if b != 0x0D {
+                            if lineBuffer.count < 512 { lineBuffer.append(b) }
+                        }
+                    }
+                }
+
+                consumed = i
+                return false
+            }
+
+            return Result(consumed: consumed, finished: finished)
+        }
+    }
+}
+
+// MARK: - 消息重建
+
+/// 只改必须改的地方：
+/// - 请求行从 absolute-form 收成 origin-form（否则源站可能直接拒）
+/// - 去掉 proxy-* / hop-by-hop 头
+/// - 上游统一要 gzip（我们只解得出 gzip / deflate，br 会抓成乱码）
+/// - 请求体我们已完整解码，所以用 Content-Length 重发，不再带 Transfer-Encoding
+enum HTTPMessageWriter {
+
+    private static let crlf = Data("\r\n".utf8)
+
+    static func requestHead(_ head: HTTPParser.Head,
+                            method: String,
+                            path: String,
+                            keepAlive: Bool,
+                            bodyLength: Int,
+                            hadBody: Bool,
+                            wantsUpgrade: Bool) -> Data {
+
+        var out = Data("\(method) \(path) HTTP/1.1".utf8)
+        out.append(crlf)
+
+        var wroteEncoding = false
+
+        for h in head.headers {
+            let lower = h.name.lowercased()
+
+            switch lower {
+            case "proxy-connection", "proxy-authorization", "keep-alive", "te", "trailer", "expect":
+                continue
+
+            case "connection":
+                continue   // 由下面统一重写
+
+            case "upgrade":
+                if !wantsUpgrade { continue }
+
+            case "accept-encoding":
+                out.append(Data("Accept-Encoding: gzip, deflate".utf8))
+                out.append(crlf)
+                wroteEncoding = true
+                continue
+
+            case "transfer-encoding":
+                continue   // 请求体已解成裸数据，改用 Content-Length
+
+            case "content-length":
+                continue
+
+            default:
+                break
+            }
+
+            out.append(Data("\(h.name): \(h.value)".utf8))
+            out.append(crlf)
+        }
+
+        if !wroteEncoding {
+            out.append(Data("Accept-Encoding: gzip, deflate".utf8))
+            out.append(crlf)
+        }
+
+        if hadBody {
+            out.append(Data("Content-Length: \(bodyLength)".utf8))
+            out.append(crlf)
+        }
+
+        if wantsUpgrade {
+            out.append(Data("Connection: Upgrade".utf8))
+            out.append(crlf)
+            if let upgrade = head.value("upgrade") {
+                out.append(Data("Upgrade: \(upgrade)".utf8))
+                out.append(crlf)
+            }
+        } else {
+            out.append(Data((keepAlive ? "Connection: keep-alive" : "Connection: close").utf8))
+            out.append(crlf)
+        }
+
+        out.append(crlf)
         return out
+    }
+
+    /// 响应头原样回写，只把 Connection 改成我们实际维持的连接语义。
+    static func responseHead(_ head: HTTPParser.Head, keepAlive: Bool) -> Data {
+        var out = Data(head.startLine.utf8)
+        out.append(crlf)
+
+        var wroteConnection = false
+
+        for h in head.headers {
+            let lower = h.name.lowercased()
+            if lower == "connection" {
+                out.append(Data("Connection: \(keepAlive ? "keep-alive" : "close")".utf8))
+                out.append(crlf)
+                wroteConnection = true
+                continue
+            }
+            if lower == "keep-alive" { continue }
+
+            out.append(Data("\(h.name): \(h.value)".utf8))
+            out.append(crlf)
+        }
+
+        if !wroteConnection {
+            out.append(Data("Connection: \(keepAlive ? "keep-alive" : "close")".utf8))
+            out.append(crlf)
+        }
+
+        out.append(crlf)
+        return out
+    }
+
+    /// 1xx 这类中间响应：原样丢给客户端，不需要任何改写
+    static func rawHead(_ head: HTTPParser.Head) -> Data {
+        var out = Data(head.startLine.utf8)
+        out.append(crlf)
+        for h in head.headers {
+            out.append(Data("\(h.name): \(h.value)".utf8))
+            out.append(crlf)
+        }
+        out.append(crlf)
+        return out
+    }
+
+    /// 响应能不能继续复用连接
+    static func responseKeepsAlive(_ head: HTTPParser.Head) -> Bool {
+        if let connection = head.value("connection")?.lowercased() {
+            if connection.contains("close") { return false }
+            if connection.contains("keep-alive") { return true }
+        }
+        // HTTP/1.0 默认关连接
+        if head.startLine.lowercased().hasPrefix("http/1.0") { return false }
+        return true
+    }
+
+    static func requestKeepsAlive(_ head: HTTPParser.Head) -> Bool {
+        if let connection = head.value("connection")?.lowercased() {
+            if connection.contains("close") { return false }
+            if connection.contains("keep-alive") { return true }
+        }
+        if head.startLine.lowercased().hasSuffix("http/1.0") { return false }
+        return true
     }
 }
 
@@ -154,7 +460,7 @@ enum HTTPParser {
 
 enum ContentDecoder {
 
-    /// 根据 Content-Encoding 解压
+    /// 根据 Content-Encoding 解压（只用于抓包展示，不影响回写给客户端的字节）
     static func decode(_ data: Data, encoding: String?) -> Data {
         guard let enc = encoding?.lowercased(), !data.isEmpty else { return data }
         if enc.contains("gzip") {
@@ -178,23 +484,19 @@ enum Gzip {
         let flags = bytes[3]
         var offset = 10
 
-        // FEXTRA
         if flags & 0x04 != 0 {
             guard offset + 2 <= bytes.count else { return nil }
             let xlen = Int(bytes[offset]) | (Int(bytes[offset + 1]) << 8)
             offset += 2 + xlen
         }
-        // FNAME
         if flags & 0x08 != 0 {
             while offset < bytes.count && bytes[offset] != 0 { offset += 1 }
             offset += 1
         }
-        // FCOMMENT
         if flags & 0x10 != 0 {
             while offset < bytes.count && bytes[offset] != 0 { offset += 1 }
             offset += 1
         }
-        // FHCRC
         if flags & 0x02 != 0 {
             offset += 2
         }
@@ -260,16 +562,13 @@ enum Deflate {
 
 enum URLTools {
 
-    /// 拆分 path 与 query
     static func splitPath(_ target: String) -> (path: String, query: String?) {
         guard let idx = target.firstIndex(of: "?") else { return (target, nil) }
         return (String(target[target.startIndex..<idx]), String(target[target.index(after: idx)...]))
     }
 
-    /// 解析 CONNECT 目标 host:port
     static func parseHostPort(_ s: String, defaultPort: Int) -> (host: String, port: Int)? {
         if s.hasPrefix("[") {
-            // IPv6
             guard let close = s.firstIndex(of: "]") else { return nil }
             let host = String(s[s.index(after: s.startIndex)..<close])
             let rest = s[s.index(after: close)...]

@@ -5,20 +5,26 @@ import os.log
 
 /// Network Extension 入口。
 ///
-/// 设计取舍：不做 IP 层劫持（那需要在扩展里塞一整套用户态 TCP/IP 栈），
-/// 而是让隧道只负责「把系统代理指向扩展内部监听的 MITM 端口」。
-/// 好处是稳、启动快、内存小；代价是不走系统代理的 App 抓不到（README 里写明了）。
+/// 架构取舍：不做 IP 层劫持（那需要在扩展里塞一整套用户态 TCP/IP 栈），
+/// 而是让隧道只承载「系统代理」这一件事：HTTP/HTTPS 走代理进 MITM 引擎，
+/// 其余流量**完全不进隧道**，原样走物理网卡。
+///
+/// 这一点很关键：一旦隧道收走了全部路由，又没有人把 IP 包转发出去，
+/// 表现就是「VPN 一起来整机断网」。所以这里的路由是**全部排除**，
+/// DNS 也不再由隧道下发（原来下发 223.5.5.5 那组，隧道又不转发，
+/// 结果所有域名解析超时，和断网没有区别）。
 final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private var proxyStarted = false
     private var listenPort: UInt16 = 0
     private var startTime = Date()
+    private var strayPackets = 0
 
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
         startTime = Date()
         os_log("startTunnel 开始", log: mitmLog, type: .info)
 
-        // 1) 根 CA 备好（失败也要继续，只是 HTTPS 解不开）
+        // 1) 根 CA 备好（失败也继续，只是 HTTPS 解不开）
         do {
             _ = try CertificateFactory.shared.ensureRootCA()
         } catch {
@@ -69,34 +75,31 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private func applySettings(port: UInt16, completionHandler: @escaping (Error?) -> Void) {
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
 
-        // 隧道不承载任何 IP 流量：路由全部排除，所有包走物理网卡，
-        // 只有系统代理那一层把 HTTP/HTTPS 送进来。
+        // 隧道不承载任何 IP 流量：所有路由全部排除，包走物理网卡，
+        // 只有系统代理那一层把 HTTP/HTTPS 送进 MITM 引擎。
         let ipv4 = NEIPv4Settings(addresses: ["10.66.0.1"], subnetMasks: ["255.255.255.255"])
         ipv4.includedRoutes = []
         ipv4.excludedRoutes = [NEIPv4Route.default()]
         settings.ipv4Settings = ipv4
 
-        // IPv6 必须显式配一份并全部排除。
-        // 不配的话双栈 App 会默认隧道支持 v6，连出去全卡住——现象就是"有网但打不开"。
+        // IPv6 必须显式配一份并全部排除：不配的话双栈 App 会默认隧道支持 v6，
+        // 连出去全卡住——现象就是"有网但打不开"。
         let ipv6 = NEIPv6Settings(addresses: ["fd66:0:0:0:0:0:0:1"], networkPrefixLengths: [128])
         ipv6.includedRoutes = []
         ipv6.excludedRoutes = [NEIPv6Route.default()]
         settings.ipv6Settings = ipv6
 
-        // 原来这里压根没有 DNS。这是「VPN 起来后整机像断网」最直接的原因：
-        // 系统把域名解析交给隧道，隧道又不转发，全部超时。
-        let dns = NEDNSSettings(servers: ["223.5.5.5", "223.6.6.6", "119.29.29.29", "114.114.114.114"])
-        dns.matchDomains = nil          // nil = 所有域名都走这组 DNS
-        settings.dnsSettings = dns
+        // ⚠️ 这里刻意**不设 dnsSettings**。
+        // 隧道既然不承载 IP 流量，任何指定给隧道的 DNS 服务器都收不到查询，
+        // 系统把域名解析指过去就是全站超时。留空 = 沿用物理网卡的 DNS，正常解析。
 
         let proxy = NEProxySettings()
         proxy.httpEnabled = true
         proxy.httpServer = NEProxyServer(address: "127.0.0.1", port: Int(port))
         proxy.httpsEnabled = true
         proxy.httpsServer = NEProxyServer(address: "127.0.0.1", port: Int(port))
-        // [""] 是 iOS 上 proxy-only 隧道匹配全部域名的实际有效写法
-        // （空串是任意主机名的后缀；Apple 开发者论坛 822733 实测 nil 时请求不会进代理）。
-        proxy.matchDomains = [""]
+        // nil = 匹配全部域名（空字符串不是合法域名，写了等于没配）
+        proxy.matchDomains = nil
         proxy.exceptionList = []
         proxy.excludeSimpleHostnames = false
         proxy.autoProxyConfigurationEnabled = false
@@ -119,12 +122,19 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
-    /// 隧道不承载 IP 流量，但要保持 packetFlow 有人读，避免系统报错
+    /// 隧道不承载 IP 流量，但要保持 packetFlow 有人读，避免系统报错。
+    /// 真读到包说明路由配置不对（包本不该进来）——只计数，供自检提示，不做转发。
     private func startPacketDrain() {
         packetFlow.readPackets { [weak self] packets, protocols in
-            _ = packets
+            guard let self = self else { return }
+            if !packets.isEmpty {
+                self.strayPackets += packets.count
+                if self.strayPackets == 1 {
+                    os_log("隧道收到意外的 IP 包，路由排除可能没生效", log: mitmLog, type: .error)
+                }
+            }
             _ = protocols
-            self?.startPacketDrain()
+            self.startPacketDrain()
         }
     }
 
@@ -135,6 +145,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         proxyStarted = false
         completionHandler()
     }
+
+    // MARK: - 与主 App 通信
 
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
         guard let command = String(data: messageData, encoding: .utf8) else {
@@ -147,18 +159,28 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
         switch verb {
         case "status":
-            let snapshot = TLSFrontendManager.shared.bypassSnapshot()
+            let snapshot = TLSFrontendManager.shared.snapshot()
             let payload: [String: Any] = [
                 "proxyRunning": proxyStarted,
                 "port": Int(listenPort),
                 "uptime": Int(Date().timeIntervalSince(startTime)),
-                "flows": FlowStore.shared.loadAll(limit: 5000).count,
+                "flows": FlowStore.shared.countAll(),
                 "storage": FlowStore.shared.storagePath,
-                "bypassAll": snapshot.all,
-                "bypassHosts": snapshot.hosts,
-                "failedHosts": snapshot.failed
+                "storageReport": FlowStore.shared.storageReport,
+                "bypassAll": snapshot.bypassAll,
+                "bypassHosts": snapshot.bypassHosts,
+                "failedHosts": snapshot.failedHosts,
+                "caSuspect": snapshot.caSuspectedUntrusted,
+                "frontends": snapshot.frontends,
+                "strayPackets": strayPackets
             ]
             completionHandler?(try? JSONSerialization.data(withJSONObject: payload))
+
+        // 跨进程存储不通时的后路：直接把记录通过会话拉给 App
+        case "flows":
+            let limit = parts.count > 1 ? (Int(parts[1]) ?? 300) : 300
+            let flows = FlowStore.shared.loadAll(limit: limit)
+            completionHandler?(try? JSONEncoder().encode(flows))
 
         case "bypassAll":
             let on = parts.count > 1 && parts[1] == "1"
@@ -174,8 +196,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             completionHandler?(Data("ok".utf8))
 
         case "bypassClear":
-            TLSFrontendManager.shared.clearBypass()
+            TLSFrontendManager.shared.resetDecisions()
             completionHandler?(Data("ok".utf8))
+
+        case "reasons":
+            let payload = TLSFrontendManager.shared.reasons()
+            completionHandler?(try? JSONSerialization.data(withJSONObject: payload))
 
         case "clear":
             FlowStore.shared.clear()
