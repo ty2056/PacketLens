@@ -160,6 +160,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         switch verb {
         case "status":
             let snapshot = TLSFrontendManager.shared.snapshot()
+            let caFingerprint = (try? CertificateFactory.shared.caState().sha256) ?? ""
             let payload: [String: Any] = [
                 "proxyRunning": proxyStarted,
                 "port": Int(listenPort),
@@ -172,14 +173,41 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 "failedHosts": snapshot.failedHosts,
                 "caSuspect": snapshot.caSuspectedUntrusted,
                 "frontends": snapshot.frontends,
+                "caFingerprint": caFingerprint,
                 "strayPackets": strayPackets
             ]
             completionHandler?(try? JSONSerialization.data(withJSONObject: payload))
 
-        // 跨进程存储不通时的后路：直接把记录通过会话拉给 App
+        // MARK: 根证书
+        // 根证书**只由扩展生成**。主 App 那边绝不自己签一套——两套 CA 必然对不上，
+        // 用户装的是 A、扩展签发用的是 B，所有 HTTPS 握手全部失败，一条记录都没有。
+        case "ca":
+            completionHandler?(try? JSONSerialization.data(withJSONObject: caPayload(reset: false)))
+
+        case "caReset":
+            completionHandler?(try? JSONSerialization.data(withJSONObject: caPayload(reset: true)))
+
+        // MARK: 记录
+        // 列表页拉摘要（不含 body、单页 200 条，几十 KB），详情页点开再按 id 取完整那一条。
+        // 以前一次传 400 条带 body 的记录，几十 MB 直接超限失败，界面永远是 0 条。
+        case "flowsum":
+            let limit = parts.count > 1 ? (Int(parts[1]) ?? 200) : 200
+            let offset = parts.count > 2 ? (Int(parts[2]) ?? 0) : 0
+            let page = FlowStore.shared.loadPage(limit: limit, offset: offset).map { $0.summarized() }
+            completionHandler?(try? JSONEncoder().encode(page))
+
+        case "flowfull":
+            if parts.count > 1, let id = UUID(uuidString: parts[1]),
+               let flow = FlowStore.shared.loadOne(id: id) {
+                completionHandler?(try? JSONEncoder().encode(flow))
+            } else {
+                completionHandler?(nil)
+            }
+
+        // 兼容旧调用：只回摘要，绝不整批带 body
         case "flows":
             let limit = parts.count > 1 ? (Int(parts[1]) ?? 300) : 300
-            let flows = FlowStore.shared.loadAll(limit: limit)
+            let flows = FlowStore.shared.loadPage(limit: limit, offset: 0).map { $0.summarized() }
             completionHandler?(try? JSONEncoder().encode(flows))
 
         case "bypassAll":
@@ -209,6 +237,26 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
         default:
             completionHandler?(nil)
+        }
+    }
+
+    /// 根证书状态打包给主 App：DER、指纹、生成时间
+    private func caPayload(reset: Bool) -> [String: Any] {
+        do {
+            let state = reset
+                ? try CertificateFactory.shared.resetRootCA()
+                : try CertificateFactory.shared.caState()
+            var payload: [String: Any] = [
+                "ready": true,
+                "der": state.der.base64EncodedString(),
+                "sha256": state.sha256
+            ]
+            if let created = state.createdAt {
+                payload["createdAt"] = created.timeIntervalSince1970
+            }
+            return payload
+        } catch {
+            return ["ready": false, "error": String(describing: error)]
         }
     }
 

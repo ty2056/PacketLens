@@ -161,13 +161,13 @@ public final class FlowStore {
     }
 
     /// 从扩展拿到记录后写进本进程能写的目录（跨进程共享的唯一通道）
-    /// 已经存在同名文件就跳过，避免每轮拉取都把几百个文件重写一遍。
-    public func ingest(_ flows: [CapturedFlow]) {
+    /// overwrite = true 时用新内容覆盖同名文件（摘要升级成完整记录、或状态从 pending 变 completed）
+    public func ingest(_ flows: [CapturedFlow], overwrite: Bool = false) {
         guard let root = writeTargets.first else { return }
         let dir = flowsDirectory(in: root)
         for flow in flows {
             let url = dir.appendingPathComponent(fileName(for: flow))
-            guard !fm.fileExists(atPath: url.path) else { continue }
+            if !overwrite && fm.fileExists(atPath: url.path) { continue }
             guard let data = try? JSONEncoder().encode(flow) else { continue }
             try? data.write(to: url, options: .atomic)
         }
@@ -175,9 +175,8 @@ public final class FlowStore {
 
     // MARK: - 读取（App 侧）
 
-    public func loadAll(limit: Int = 3000) -> [CapturedFlow] {
+    private func mergedFiles() -> [String: URL] {
         var merged: [String: URL] = [:]
-
         for root in readRoots {
             let dir = root.appendingPathComponent("flows", isDirectory: true)
             guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { continue }
@@ -187,19 +186,42 @@ public final class FlowStore {
                 }
             }
         }
+        return merged
+    }
 
-        let recent = merged.keys.sorted(by: >).prefix(limit)
+    public func loadAll(limit: Int = 3000) -> [CapturedFlow] {
+        loadPage(limit: limit, offset: 0)
+    }
+
+    /// 按时间倒序分页读取。文件名以毫秒时间戳开头，所以按名字倒排就是按时间倒排。
+    public func loadPage(limit: Int, offset: Int) -> [CapturedFlow] {
+        let files = mergedFiles()
+        let names = Array(files.keys.sorted(by: >)
+            .dropFirst(max(0, offset))
+            .prefix(max(0, limit)))
+
         let decoder = JSONDecoder()
         var result: [CapturedFlow] = []
-        result.reserveCapacity(recent.count)
+        result.reserveCapacity(names.count)
 
-        for name in recent {
-            guard let url = merged[name],
+        for name in names {
+            guard let url = files[name],
                   let data = try? Data(contentsOf: url),
                   let flow = try? decoder.decode(CapturedFlow.self, from: data) else { continue }
             result.append(flow)
         }
         return result
+    }
+
+    /// 按 id 取单条完整记录（详情页点开时才用）
+    public func loadOne(id: UUID) -> CapturedFlow? {
+        let files = mergedFiles()
+        let key = id.uuidString
+        guard let match = files.keys.first(where: { $0.contains(key) }),
+              let url = files[match],
+              let data = try? Data(contentsOf: url),
+              let flow = try? JSONDecoder().decode(CapturedFlow.self, from: data) else { return nil }
+        return flow
     }
 
     public func countAll() -> Int {

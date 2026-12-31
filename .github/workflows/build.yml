@@ -11,11 +11,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Show Xcode version
-        run: xcodebuild -version
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
 
       - name: Install ldid
-        run: brew install ldid-procursus
+        run: |
+          brew update-reset >/dev/null 2>&1 || true
+          brew install ldid-procursus
+          command -v ldid || { echo "ldid 装不上，构建无法产出可安装的包"; exit 1; }
+          ldid -v 2>&1 | head -2 || true
 
       - name: Build
         run: |

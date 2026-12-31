@@ -12,11 +12,26 @@ final class TunnelController: ObservableObject {
     @Published var statusText = "未启动"
     @Published var lastError: String?
 
+    /// 扩展那张根证书的状态（主 App 只展示，不生成）
+    @Published var caFingerprint = ""
+    @Published var caCreatedAt: Date?
+
+    /// 根证书信息：DER + SHA-256 指纹 + 生成时间
+    struct CAAsset {
+        var der: Data
+        var sha256: String
+        var createdAt: Date?
+    }
+
     private var manager: NETunnelProviderManager?
     private var cancellables = Set<AnyCancellable>()
     private var pullTimer: Timer?
     private var pulling = false
     private let bundleID = "com.zaka.packetlens.tunnel"
+
+    /// 摘要签名表：同一条记录内容没变化就不再重写本地文件，
+    /// 否则每 2 秒会把几百个小文件重写一遍，纯属折腾闪存。
+    private var summarySignatures: [UUID: String] = [:]
 
     // MARK: - 状态更新（统一主线程）
 
@@ -143,7 +158,7 @@ final class TunnelController: ObservableObject {
             guard let self = self, !self.pulling else { return }
             self.pulling = true
             Task {
-                await self.pullFlows(limit: 400)
+                await self.pullSummaries(pageSize: 200, maxPages: 2)
                 self.pulling = false
             }
         }
@@ -183,6 +198,7 @@ final class TunnelController: ObservableObject {
         var httpsOK = false
         var httpsError: String?
         var caSuspect = false
+        var caFingerprint = ""
         var lines: [String] = []
     }
 
@@ -211,6 +227,10 @@ final class TunnelController: ObservableObject {
                 result.lines.append("存储不互通：点「从扩展同步记录」把数据拉过来")
             }
             result.caSuspect = obj["caSuspect"] as? Bool ?? false
+            if let fp = obj["caFingerprint"] as? String, !fp.isEmpty {
+                result.caFingerprint = fp
+                result.lines.append("根证书指纹：\(fp.prefix(23))…")
+            }
             if result.caSuspect {
                 result.lines.append("根证书可能未被信任：已全局直通（装好证书后点「重新尝试解密」）")
             }
@@ -291,20 +311,111 @@ final class TunnelController: ObservableObject {
         _ = await sendMessage("bypassClear")
     }
 
-    /// 跨进程目录不通时的后路：通过隧道会话把记录拉过来，写进 App 自己看得见的地方
+    /// 跨进程目录不通时的后路：通过隧道会话把记录摘要拉过来，写进 App 自己看得见的地方。
+    ///
+    /// 只拉摘要（不带 body）+ 分页：以前一次要 400 条完整记录（单条上限 1 MB），
+    /// JSON 几十 MB，跨进程消息一定超限失败，于是界面永远是 0 条、怎么点都不刷。
     @discardableResult
-    func pullFlows(limit: Int = 600) async -> Int {
-        guard let data = await sendMessage("flows:\(limit)") else { return 0 }
-        guard let flows = try? JSONDecoder().decode([CapturedFlow].self, from: data), !flows.isEmpty else {
-            return 0
+    func pullSummaries(pageSize: Int = 200, maxPages: Int = 3) async -> Int {
+        var total = 0
+
+        for page in 0..<maxPages {
+            guard let data = await sendMessage("flowsum:\(pageSize):\(page * pageSize)") else { break }
+            guard let flows = try? JSONDecoder().decode([CapturedFlow].self, from: data),
+                  !flows.isEmpty else { break }
+
+            let fresh = flows.filter { flow in
+                let sig = "\(flow.status.rawValue)|\(flow.statusCode ?? 0)|\(flow.responseSize)|\(flow.finishedAt?.timeIntervalSince1970 ?? 0)"
+                guard summarySignatures[flow.id] != sig else { return false }
+                summarySignatures[flow.id] = sig
+                return true
+            }
+
+            if !fresh.isEmpty {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    DispatchQueue.global(qos: .utility).async {
+                        FlowStore.shared.ingest(fresh, overwrite: true)
+                        continuation.resume()
+                    }
+                }
+                total += fresh.count
+            }
+
+            if flows.count < pageSize { break }
         }
-        return await withCheckedContinuation { (continuation: CheckedContinuation<Int, Never>) in
+
+        // 签名表不能无限长
+        if summarySignatures.count > 5000 {
+            summarySignatures.removeAll()
+        }
+
+        if total > 0 {
+            FlowStore.shared.notifyUpdate()
+        }
+        return total
+    }
+
+    /// 点开详情时按 id 取完整那一条（含 body），取回后写进本地，下次直接看
+    func fetchFullFlow(id: UUID) async -> CapturedFlow? {
+        guard let data = await sendMessage("flowfull:\(id.uuidString)"),
+              let flow = try? JSONDecoder().decode(CapturedFlow.self, from: data) else {
+            return nil
+        }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             DispatchQueue.global(qos: .utility).async {
-                FlowStore.shared.ingest(flows)
-                FlowStore.shared.notifyUpdate()
-                continuation.resume(returning: flows.count)
+                FlowStore.shared.ingest([flow], overwrite: true)
+                continuation.resume()
             }
         }
+        return flow
+    }
+
+    /// 从扩展取根证书（DER + 指纹）。扩展没跑就先把它拉起来——
+    /// 根证书只有扩展那一张算数，主 App 自己签一张必然和实际解密用的对不上。
+    func loadCA(reset: Bool = false, allowStart: Bool = true) async -> CAAsset? {
+        if reset {
+            if !isRunning { await start() }
+            guard let data = await sendMessageWithRetry(reset ? "caReset" : "ca",
+                                                        attempts: 20,
+                                                        interval: 0.6) else { return nil }
+            return parseCA(data)
+        }
+
+        if let data = await sendMessage("ca"), let asset = parseCA(data) {
+            return asset
+        }
+
+        // 隧道没起来。只有用户主动点按钮时才去拉起来——单纯翻到证书页不该偷偷开抓包。
+        guard allowStart else { return nil }
+        await start()
+        guard let data = await sendMessageWithRetry("ca", attempts: 20, interval: 0.6) else { return nil }
+        return parseCA(data)
+    }
+
+    private func sendMessageWithRetry(_ text: String, attempts: Int, interval: TimeInterval) async -> Data? {
+        for _ in 0..<attempts {
+            if let data = await sendMessage(text) {
+                return data
+            }
+            try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+        }
+        return nil
+    }
+
+    private func parseCA(_ data: Data) -> CAAsset? {
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              obj["ready"] as? Bool == true,
+              let b64 = obj["der"] as? String,
+              let der = Data(base64Encoded: b64) else { return nil }
+
+        let created = (obj["createdAt"] as? Double).map { Date(timeIntervalSince1970: $0) }
+        let asset = CAAsset(der: der, sha256: obj["sha256"] as? String ?? "", createdAt: created)
+
+        DispatchQueue.main.async {
+            self.caFingerprint = asset.sha256
+            self.caCreatedAt = asset.createdAt
+        }
+        return asset
     }
 
     func addBypass(_ host: String) async {

@@ -94,6 +94,7 @@ final class AppModel: ObservableObject {
                     || flow.method.lowercased().contains(keyword)
                     || flow.hostPath.lowercased().contains(keyword)
                     || (flow.contentType?.lowercased().contains(keyword) ?? false)
+                    || (flow.bodyPreview?.lowercased().contains(keyword) ?? false)
                     || (flow.responseBody.flatMap { String(data: $0, encoding: .utf8) }?
                         .lowercased().contains(keyword) ?? false)
             }

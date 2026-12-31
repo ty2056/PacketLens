@@ -53,6 +53,17 @@ public struct CapturedFlow: Codable, Identifiable, Hashable {
     public var errorMessage: String?
     public var note: String?
 
+    // MARK: 摘要标记
+    //
+    // 扩展 → 主 App 的记录以前是整条传（带 body，单条上限 1 MB），几百条就是几十 MB，
+    // 跨进程消息必然超限失败，界面就永远 0 条。现在改成两级：
+    //   列表页拉的是摘要（body 置空，只带大小和一小段文本预览），
+    //   点开详情时才按 id 向扩展取完整那一条。
+    public var isSummary: Bool?
+    public var requestBodySize: Int?
+    public var responseBodySize: Int?
+    public var bodyPreview: String?
+
     public init(scheme: String, host: String, port: Int, path: String, method: String) {
         self.id = UUID()
         self.startedAt = Date()
@@ -86,11 +97,32 @@ public struct CapturedFlow: Codable, Identifiable, Hashable {
     }
 
     public var requestSize: Int {
-        requestHeaders.reduce(0) { $0 + $1.name.utf8.count + $1.value.utf8.count + 4 } + (requestBody?.count ?? 0)
+        requestHeaders.reduce(0) { $0 + $1.name.utf8.count + $1.value.utf8.count + 4 }
+            + (requestBody?.count ?? requestBodySize ?? 0)
     }
 
     public var responseSize: Int {
-        responseHeaders.reduce(0) { $0 + $1.name.utf8.count + $1.value.utf8.count + 4 } + (responseBody?.count ?? 0)
+        responseHeaders.reduce(0) { $0 + $1.name.utf8.count + $1.value.utf8.count + 4 }
+            + (responseBody?.count ?? responseBodySize ?? 0)
+    }
+
+    /// 转成摘要：去掉 body，只留大小和一段文本预览
+    public func summarized() -> CapturedFlow {
+        var s = self
+        s.requestBodySize = requestBody?.count ?? requestBodySize
+        s.responseBodySize = responseBody?.count ?? responseBodySize
+        s.bodyPreview = Self.preview(responseBody)
+        s.requestBody = nil
+        s.responseBody = nil
+        s.isSummary = true
+        return s
+    }
+
+    /// 预览只收文本，且限长——它是给列表搜索用的，不是给详情页用的
+    static func preview(_ data: Data?, limit: Int = 1200) -> String? {
+        guard let data = data, !data.isEmpty, data.count <= 4 * 1024 * 1024 else { return nil }
+        guard let text = String(data: data, encoding: .utf8) else { return nil }
+        return String(text.prefix(limit))
     }
 
     public var contentType: String? {

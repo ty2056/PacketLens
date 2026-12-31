@@ -2,7 +2,7 @@ PacketLens 推到 GitHub —— 三分钟版
 =========================================
 
 这个包里的 PacketLens 目录已经是一个完整的 git 仓库：
-  · 第一个 commit 已打好（31 个文件）
+  · 第一个 commit 已打好（本版是 3.2.0）
   · 分支名已经是 main（和 GitHub 默认分支一致，不用再改名）
   · .gitignore 已配好（忽略 build/、DerivedData/、xcuserdata/、*.ipa）
 
@@ -24,7 +24,9 @@ PacketLens 推到 GitHub —— 三分钟版
 
 第一步：建空仓库
 -----------------------------------------
-打开 https://github.com/new
+你的仓库已经建好了（ty2056/PacketLens），这一步可以直接跳过。
+
+万一以后要重来一次，记着这个坑：
   · Owner：ty2056
   · Repository name：PacketLens
   · Description：留空没事
@@ -43,11 +45,21 @@ PacketLens 推到 GitHub —— 三分钟版
 解压这个包，进到 PacketLens 目录：
 
     cd 解压后的路径/PacketLens
-
-    git remote add origin https://github.com/ty2056/PacketLens.git
     git push -u origin main
 
-就这两行。分支已经叫 main，不会再遇到 refspec 找不到的报错。
+只要这一行。
+
+remote 已经配好了（指向 https://github.com/ty2056/PacketLens.git），
+分支已经叫 main，不用再 git remote add，也不用来回改分支名。
+
+如果报 ! [rejected] ... (fetch first)
+-----------------------------------------
+说明你之前往这个仓库推过旧版本，远程有你这份历史的前身。
+本地这份才是最新的（比远程多 3.1.0 闪退修复、3.2.0 抓不到包修复、CI 修正），直接覆盖：
+
+    git push -f -u origin main
+
+（只在这个场景用。推完远程就是本地这份，历史完整保留。）
 
 如果刚才没听劝、README 勾着就把仓库建了
 -----------------------------------------

@@ -82,10 +82,10 @@ struct SettingsView: View {
                     Button {
                         syncing = true
                         Task {
-                            let n = await tunnel.pullFlows()
+                            let n = await tunnel.pullSummaries(pageSize: 200, maxPages: 10)
                             await MainActor.run {
                                 syncing = false
-                                syncNote = n > 0 ? "已从扩展同步 \(n) 条记录" : "扩展里暂时没有记录"
+                                syncNote = n > 0 ? "已从扩展同步 \(n) 条记录" : "扩展里没有新记录（或与本地一致）"
                                 model.reload()
                                 updateStorage()
                             }
@@ -195,7 +195,7 @@ struct SettingsView: View {
                     HStack {
                         Text("版本").font(.system(size: 14))
                         Spacer()
-                        Text("3.0.0").font(.system(size: 13, design: .monospaced)).foregroundColor(.secondary)
+                        Text("3.2.0").font(.system(size: 13, design: .monospaced)).foregroundColor(.secondary)
                     }
                     HStack {
                         Text("引擎").font(.system(size: 14))

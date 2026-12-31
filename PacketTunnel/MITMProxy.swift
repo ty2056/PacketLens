@@ -209,12 +209,14 @@ final class MITMPlainSession {
 
         if TLSFrontendManager.shared.shouldPassthrough(hp.host) {
             os_log("直通 %{public}@:%{public}@", log: mitmLog, type: .info, hp.host, String(hp.port))
+            recordPassthrough(host: hp.host, port: Int(hp.port), reason: "该域名已转直通，或根证书未信任")
             beginPassthrough()
             return
         }
 
         guard let tlsPort = TLSFrontendManager.shared.frontendPort(for: hp.host) else {
             os_log("无法为 %{public}@ 创建 TLS 前端，降级直通", log: mitmLog, type: .error, hp.host)
+            recordPassthrough(host: hp.host, port: Int(hp.port), reason: "本机签不出证书，已降级直通")
             beginPassthrough()
             return
         }
@@ -262,6 +264,35 @@ final class MITMPlainSession {
             }
         }
         conn.start(queue: queue)
+    }
+
+    // MARK: - 直通留痕
+
+    /// 同一域名一分钟内只记一条，避免一个 App 刷出成千上万行
+    private static var passthroughLogged: [String: Date] = [:]
+    private static let passthroughLock = NSLock()
+
+    /// 直通也要留一条记录。不然用户看到的是「一条都没有」，
+    /// 既不知道流量其实进来了，也不知道是哪个域名没解开、为什么没解开。
+    private func recordPassthrough(host: String, port: Int, reason: String) {
+        let key = host.lowercased()
+
+        Self.passthroughLock.lock()
+        if let last = Self.passthroughLogged[key], Date().timeIntervalSince(last) < 60 {
+            Self.passthroughLock.unlock()
+            return
+        }
+        Self.passthroughLogged[key] = Date()
+        if Self.passthroughLogged.count > 500 {
+            Self.passthroughLogged.removeAll()
+        }
+        Self.passthroughLock.unlock()
+
+        var flow = CapturedFlow(scheme: "https", host: key, port: port, path: "/", method: "CONNECT")
+        flow.finishedAt = Date()
+        flow.status = .failed
+        flow.note = "未解密（\(reason)）"
+        FlowStore.shared.write(flow)
     }
 
     private func beginPassthrough() {

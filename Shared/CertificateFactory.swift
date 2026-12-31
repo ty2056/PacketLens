@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import CryptoKit
 
 /// 证书工厂：生成根 CA、按域名动态签发叶子证书，并合成 SecIdentity 供 TLS 使用。
 ///
@@ -97,6 +98,56 @@ final class CertificateFactory {
     func rootCAPEM() throws -> String {
         let info = try ensureRootCA()
         return Self.pemEncode(der: info.der, label: "CERTIFICATE")
+    }
+
+    // MARK: - 对外状态（主 App 通过隧道会话读取，保证和扩展签发的是同一张）
+
+    struct CAState {
+        let der: Data
+        let sha256: String
+        let createdAt: Date?
+    }
+
+    /// 当前根证书的完整状态。**主 App 不会自己调用它来生成证书**，
+    /// 而是向扩展要——只有扩展这一份 CA 才和被解密的流量对得上。
+    func caState() throws -> CAState {
+        let info = try ensureRootCA()
+        return CAState(der: info.der,
+                       sha256: Self.sha256Hex(info.der),
+                       createdAt: caCreationDate())
+    }
+
+    /// 作废旧 CA 并重新生成（用户主动点「重新生成」时才走这里）。
+    /// 代价是系统里已安装的旧证书全部失效，必须重新安装描述文件。
+    func resetRootCA() throws -> CAState {
+        lock.lock()
+        defer { lock.unlock() }
+
+        if let paths = caPaths() {
+            try? FileManager.default.removeItem(at: paths.cert)
+            try? FileManager.default.removeItem(at: paths.key)
+        }
+        caKey = nil
+        caCert = nil
+        caCertDER = nil
+        caIdentity = nil
+        leafCache.removeAll()
+
+        let info = try ensureRootCA()
+        return CAState(der: info.der,
+                       sha256: Self.sha256Hex(info.der),
+                       createdAt: caCreationDate())
+    }
+
+    func caCreationDate() -> Date? {
+        guard let paths = caPaths() else { return nil }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: paths.cert.path) else { return nil }
+        return (attrs[.creationDate] as? Date) ?? (attrs[.modificationDate] as? Date)
+    }
+
+    static func sha256Hex(_ data: Data) -> String {
+        let digest = SHA256.hash(data: data)
+        return digest.map { String(format: "%02X", $0) }.joined(separator: ":")
     }
 
     // MARK: - 叶子证书
