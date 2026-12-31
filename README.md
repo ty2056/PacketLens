@@ -6,6 +6,44 @@ iOS 端 HTTP/HTTPS 抓包分析工具。Network Extension 真隧道 + 内置 MIT
 
 ---
 
+## 零、3.1.0 修掉了启动闪退
+
+3.0.0 点开就闪退，原因是两处，都发生在界面画出来之前，所以看不到任何提示。
+
+### ① entitlements 里的 `com.apple.private.security.no-sandbox`（决定性）
+
+这是 Apple 平台签名的特权 entitlement。TrollStore 的 CoreTrust 绕过了「签名是否有效」，
+但绕不过内核对特权 entitlement 的授权检查：假签名二进制带着它，exec 阶段就被杀掉。
+表现是图标按下去放大一下、立刻回桌面，没有崩溃弹窗，什么都不显示。
+
+**已删除。** `build.sh` 里也加了一道闸：签名后自动 grep，发现 no-sandbox 直接构建失败，
+不会再把这个雷打进包里。
+
+### ② 读取 App Group 容器会抛不可捕获的异常
+
+```swift
+FileManager.default.containerURL(forSecurityApplicationGroupIdentifier:)
+```
+
+在「entitlements 里声明了 App Group、但系统的容器管理服务不认」时，这个 API 不是返回 nil，
+而是抛出一个 **Objective-C 异常** —— Swift 的 `try/catch` 完全拦不住，进程当场终止。
+TrollStore 假签名下 application-groups 恰好就是这种状态。
+
+**已彻底不再调用。** 跨进程共享改走 `NETunnelProviderSession.sendProviderMessage`：
+主 App 每 2 秒向扩展要一次记录，扩展把 JSON 回传，主 App 写进自己的容器。
+不碰文件系统共享，也就不存在能被沙箱拒绝的路径。
+
+顺带把 `application-identifier` 补上了 team 前缀（`ZAKAPACKETLENS.com.zaka.packetlens`），
+这才是容器管理服务能解析的格式。
+
+### ③ 启动时在主线程同步读几千个文件（会触发 watchdog 强杀）
+
+`AppModel.init()` 原来直接 `loadAll()` 遍历并解码最多 3000 个 JSON。数据一多就是几秒起步，
+超过 iOS 的启动时限，系统直接杀进程 —— 现象同样是「点开闪退」，且崩溃日志里看不出业务错误。
+现在首帧数据、定时刷新、存储统计全部挪到后台队列，主线程只负责赋值。
+
+---
+
 ## 零、3.0.0 重写了什么
 
 ### 头号原因：一张证书就能把整个代理卡死

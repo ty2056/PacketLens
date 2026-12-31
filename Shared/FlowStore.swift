@@ -2,25 +2,24 @@ import Foundation
 
 /// 跨进程存储：隧道扩展写入，主 App 读取。
 ///
-/// TrollStore 假签名下 App Group 容器经常拿不到（容器管理服务不认），
-/// 而「扩展的沙箱目录」和「主 App 的沙箱目录」是两个不同的 Application 容器，
-/// 退回到自己的 tmp 就等于**扩展写进一个谁也看不见的洞里**。
-/// 这就是「明明开了抓包，列表一直空」最常见的原因。
+/// ⚠️ 这里**绝对不调用** FileManager.containerURL(forSecurityApplicationGroupIdentifier:)。
+/// 该 API 在「entitlement 里写了 App Group、但系统容器管理服务不认」的场景下不是返回 nil，
+/// 而是抛出一个 Objective-C 异常，Swift 的 try/catch 完全拦不住——进程当场终止。
+/// TrollStore 假签名下 application-groups 恰恰就是这种「声明了但容器建不出来」的状态，
+/// 所以上一版只要一启动就闪退，崩在真正画出界面之前。
 ///
-/// 所以这里不再赌单一路径：
-/// 1. 启动时把所有候选目录逐个探一遍（写入 + 读回来），能写的全部记为写目标；
-/// 2. 写的时候**扇出到每一个能写的目录**（几条 JSON 而已，代价可以忽略）；
-/// 3. 读的时候**取所有可读目录的并集**（按文件名去重）。
+/// 现在的做法：
+/// 1. 每个进程只读写**自己容器内**的目录（Application Support / tmp / Caches），
+///    这几处永远有权限，不存在跨沙箱问题，也就没有任何可以崩的地方；
+/// 2. 跨进程共享不走文件系统，走隧道会话（TunnelController.pullFlows → 扩展 handleAppMessage 的 flows 命令），
+///    扩展把记录 encode 成 JSON 通过 provider message 送回主 App，主 App 写进自己的容器。
 ///
-/// 只要 App Group 或 /var/mobile/Library 任意一个通，界面就能看到记录。
-/// 万一两个都不通，App 侧还有一条后路：通过隧道会话把记录拉过来（见 TunnelController.pullFlows）。
+/// 代价是记录不是实时落盘到同一个目录，主 App 每几秒拉一次，视觉上没差别。
 public final class FlowStore {
 
     public static let shared = FlowStore()
 
     public static let appGroupID = "group.com.zaka.packetlens"
-    /// 装上 no-sandbox 权限后扩展和 App 都能读写的共享位置
-    public static let sharedLibraryPath = "/var/mobile/Library/PacketLens"
     public static let didUpdateNotification = "com.zaka.packetlens.flowsDidUpdate" as CFString
 
     private let fm = FileManager.default
@@ -78,24 +77,21 @@ public final class FlowStore {
 
     // MARK: - 候选目录
 
+    /// 只返回**本进程一定能写**的目录。
+    /// 不碰 App Group、不碰 /var/mobile 下的共享位置：前者会抛 Objective-C 异常直接杀进程，
+    /// 后者在没有 no-sandbox 权限时虽然只是失败，但每次都白跑一遍探针。
     private static func candidateRoots() -> [URL] {
         var roots: [URL] = []
+        let fm = FileManager.default
 
-        // 1) App Group
-        if let group = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID) {
-            roots.append(group)
+        if let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            roots.append(support.appendingPathComponent("PacketLens", isDirectory: true))
         }
-
-        // 2) 共享 Library（需要 no-sandbox 权限，TrollStore 下通常可用）
-        roots.append(URL(fileURLWithPath: sharedLibraryPath, isDirectory: true))
-        roots.append(URL(fileURLWithPath: "/var/mobile/Library/Caches/PacketLens", isDirectory: true))
-
-        // 3) 自己的 tmp / Caches
-        roots.append(URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-            .appendingPathComponent("PacketLens", isDirectory: true))
-        if let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
+        if let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
             roots.append(caches.appendingPathComponent("PacketLens", isDirectory: true))
         }
+        roots.append(URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("PacketLens", isDirectory: true))
 
         return roots
     }
@@ -164,13 +160,16 @@ public final class FlowStore {
         }
     }
 
-    /// 从扩展拿到记录后写进本进程能写的目录（跨进程存储不通时的后路）
+    /// 从扩展拿到记录后写进本进程能写的目录（跨进程共享的唯一通道）
+    /// 已经存在同名文件就跳过，避免每轮拉取都把几百个文件重写一遍。
     public func ingest(_ flows: [CapturedFlow]) {
         guard let root = writeTargets.first else { return }
         let dir = flowsDirectory(in: root)
         for flow in flows {
+            let url = dir.appendingPathComponent(fileName(for: flow))
+            guard !fm.fileExists(atPath: url.path) else { continue }
             guard let data = try? JSONEncoder().encode(flow) else { continue }
-            try? data.write(to: dir.appendingPathComponent(fileName(for: flow)), options: .atomic)
+            try? data.write(to: url, options: .atomic)
         }
     }
 

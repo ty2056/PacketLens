@@ -15,9 +15,22 @@ final class AppModel: ObservableObject {
     private var timer: AnyCancellable?
     private let store = FlowStore.shared
     private var observing = false
+    private var reloading = false
 
     init() {
-        reload()
+        // ⚠️ 启动时绝不能在主线程读盘。
+        // loadAll 要遍历并 JSON 解码最多几千个文件，几秒起步；iOS 启动有硬性时限，
+        // 超时的唯一表现就是「点开闪退」，而且崩溃日志里看不出任何业务错误。
+        // 所以第一次加载一律扔到后台队列，先把界面画出来。
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            let all = self.store.loadAll()
+            let sorted = all.sorted { $0.startedAt > $1.startedAt }
+            DispatchQueue.main.async {
+                self.flows = sorted
+            }
+        }
+
         if !observing {
             observing = true
             store.observeUpdates { [weak self] in
@@ -30,16 +43,22 @@ final class AppModel: ObservableObject {
     // MARK: - 读取
 
     func reload() {
-        let all = store.loadAll()
-        let sorted = all.sorted { $0.startedAt > $1.startedAt }
-        DispatchQueue.main.async {
-            self.flows = sorted
+        guard !reloading else { return }
+        reloading = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self = self else { return }
+            let all = self.store.loadAll()
+            let sorted = all.sorted { $0.startedAt > $1.startedAt }
+            DispatchQueue.main.async {
+                self.flows = sorted
+                self.reloading = false
+            }
         }
     }
 
     func startAutoRefresh() {
         timer?.cancel()
-        timer = Timer.publish(every: 1.2, on: .main, in: .common)
+        timer = Timer.publish(every: 2.0, on: .main, in: .common)
             .autoconnect()
             .sink { [weak self] _ in
                 guard let self = self, self.autoRefresh else { return }

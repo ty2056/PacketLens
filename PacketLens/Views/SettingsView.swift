@@ -246,13 +246,19 @@ struct SettingsView: View {
     }
 
     private func updateStorage() {
-        let bytes = FlowStore.shared.totalSize()
-        if bytes > 1024 * 1024 {
-            storageText = String(format: "%.1f MB", Double(bytes) / 1024 / 1024)
-        } else if bytes > 1024 {
-            storageText = String(format: "%.0f KB", Double(bytes) / 1024)
-        } else {
-            storageText = "\(bytes) B"
+        DispatchQueue.global(qos: .utility).async {
+            let bytes = FlowStore.shared.totalSize()
+            let text: String
+            if bytes > 1024 * 1024 {
+                text = String(format: "%.1f MB", Double(bytes) / 1024 / 1024)
+            } else if bytes > 1024 {
+                text = String(format: "%.0f KB", Double(bytes) / 1024)
+            } else {
+                text = "\(bytes) B"
+            }
+            DispatchQueue.main.async {
+                self.storageText = text
+            }
         }
     }
 }

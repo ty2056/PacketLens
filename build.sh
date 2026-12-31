@@ -43,13 +43,18 @@ if [ ! -d "$APP" ]; then
   exit 1
 fi
 
+echo "==> 清理扩展属性（macOS 的 xattr 混进 ipa 会导致 TrollStore 装不上）"
+xattr -cr "$APP" 2>/dev/null || true
+find "$APP" -name ".DS_Store" -delete 2>/dev/null || true
+
 echo "==> 假签名（TrollStore）"
 if command -v ldid >/dev/null 2>&1; then
-  ldid -SPacketLens/PacketLens.entitlements "$APP/$APP_NAME"
+  # 注意：-S 与 entitlements 路径要紧贴，不要留空格
+  ldid -S"PacketLens/PacketLens.entitlements" "$APP/$APP_NAME"
 
   TUNNEL_BIN="$APP/PlugIns/PacketTunnel.appex/PacketTunnel"
   if [ -f "$TUNNEL_BIN" ]; then
-    ldid -SPacketTunnel/PacketTunnel.entitlements "$TUNNEL_BIN"
+    ldid -S"PacketTunnel/PacketTunnel.entitlements" "$TUNNEL_BIN"
   else
     echo "警告: 未找到隧道扩展二进制，扩展可能没被打进去"
   fi
@@ -57,6 +62,14 @@ if command -v ldid >/dev/null 2>&1; then
   echo "   已注入 entitlements:"
   echo "   主 App:"
   ldid -e "$APP/$APP_NAME" | sed 's/^/     /'
+
+  # 关键自检：no-sandbox 这类平台特权 entitlement 会让 TrollStore 装上的 App 点开就闪退
+  if ldid -e "$APP/$APP_NAME" | grep -q "no-sandbox"; then
+    echo ""
+    echo "!!! 致命：entitlements 里带了 com.apple.private.security.no-sandbox"
+    echo "!!! 这个权限只有 Apple 平台签名能用，假签名带上会在启动时被系统直接杀掉（表现为闪退）"
+    exit 1
+  fi
 else
   echo "   未安装 ldid，跳过假签名（TrollStore 会拒绝安装）"
   echo "   安装: brew install ldid"

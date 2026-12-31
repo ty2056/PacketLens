@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>application-identifier</key>
-	<string>com.zaka.packetlens.tunnel</string>
+	<string>ZAKAPACKETLENS.com.zaka.packetlens.tunnel</string>
 	<key>com.apple.developer.team-identifier</key>
 	<string>ZAKAPACKETLENS</string>
 	<key>get-task-allow</key>
@@ -11,10 +11,6 @@
 	<key>com.apple.security.application-groups</key>
 	<array>
 		<string>group.com.zaka.packetlens</string>
-	</array>
-	<key>keychain-access-groups</key>
-	<array>
-		<string>com.zaka.packetlens</string>
 	</array>
 	<key>com.apple.developer.networking.networkextension</key>
 	<array>

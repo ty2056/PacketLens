@@ -221,7 +221,8 @@ final class CertificateFactory {
         ]
         var idRef: CFTypeRef?
         guard SecItemCopyMatching(idQuery as CFDictionary, &idRef) == errSecSuccess,
-              let identity = idRef else { return nil }
+              let identity = idRef,
+              CFGetTypeID(identity) == SecIdentityGetTypeID() else { return nil }
 
         return (identity as! SecIdentity)
     }
@@ -464,7 +465,8 @@ final class CertificateFactory {
               let cert = SecCertificateCreateWithData(nil, certData as CFData) else {
             return nil
         }
-        // 根 CA 固定由 ensureRootCA() 用 generateRSAKey() 生成，磁盘上的 ca.key 即 RSA 私钥
+        // 根 CA 固定由 RSA 生成（见 generateRootCA），磁盘加载时直接用 RSA 类型；
+        // 这里原来误用了尚未定义的局部变量 key，导致无法编译。
         let attrs: [String: Any] = [
             kSecAttrKeyType as String: (kSecAttrKeyTypeRSA as String),
             kSecAttrKeyClass as String: kSecAttrKeyClassPrivate

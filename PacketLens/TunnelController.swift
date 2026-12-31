@@ -14,6 +14,8 @@ final class TunnelController: ObservableObject {
 
     private var manager: NETunnelProviderManager?
     private var cancellables = Set<AnyCancellable>()
+    private var pullTimer: Timer?
+    private var pulling = false
     private let bundleID = "com.zaka.packetlens.tunnel"
 
     // MARK: - 状态更新（统一主线程）
@@ -86,6 +88,7 @@ final class TunnelController: ObservableObject {
 
     func stop() {
         manager?.connection.stopVPNTunnel()
+        stopPullLoop()
         apply(running: false, text: "已停止")
     }
 
@@ -113,17 +116,44 @@ final class TunnelController: ObservableObject {
         switch manager.connection.status {
         case .connected:
             apply(running: true, text: "已连接")
+            DispatchQueue.main.async { self.startPullLoop() }
         case .connecting, .reasserting:
             apply(running: true, text: "正在启动…")
         case .disconnecting:
             apply(running: false, text: "正在停止…")
+            DispatchQueue.main.async { self.stopPullLoop() }
         case .disconnected:
             apply(running: false, text: "未启动")
+            DispatchQueue.main.async { self.stopPullLoop() }
         case .invalid:
             apply(running: false, text: "配置无效")
+            DispatchQueue.main.async { self.stopPullLoop() }
         @unknown default:
             break
         }
+    }
+
+    // MARK: - 记录拉取（跨进程唯一通道）
+
+    /// 扩展和主 App 是两个沙箱容器，文件系统不互通。
+    /// 记录一律走 provider message：主 App 定时向扩展要，扩展 encode 成 JSON 回传。
+    private func startPullLoop() {
+        guard pullTimer == nil else { return }
+        let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
+            guard let self = self, !self.pulling else { return }
+            self.pulling = true
+            Task {
+                await self.pullFlows(limit: 400)
+                self.pulling = false
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        pullTimer = timer
+    }
+
+    private func stopPullLoop() {
+        pullTimer?.invalidate()
+        pullTimer = nil
     }
 
     // MARK: - 与扩展通信
@@ -268,9 +298,13 @@ final class TunnelController: ObservableObject {
         guard let flows = try? JSONDecoder().decode([CapturedFlow].self, from: data), !flows.isEmpty else {
             return 0
         }
-        FlowStore.shared.ingest(flows)
-        FlowStore.shared.notifyUpdate()
-        return flows.count
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Int, Never>) in
+            DispatchQueue.global(qos: .utility).async {
+                FlowStore.shared.ingest(flows)
+                FlowStore.shared.notifyUpdate()
+                continuation.resume(returning: flows.count)
+            }
+        }
     }
 
     func addBypass(_ host: String) async {
