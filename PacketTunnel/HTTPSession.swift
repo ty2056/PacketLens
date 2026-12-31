@@ -23,10 +23,13 @@ final class HTTPSession {
     private let alreadyStarted: Bool
     private let queue: DispatchQueue
 
-    /// 单条记录最多留这么多字节供界面展示
-    private let captureLimit = 1024 * 1024
+    /// 单条记录最多留这么多字节供界面展示。
+    /// 原来是 1 MB —— 一个页面十几条响应就是十几 MB 常驻内存，而 Network Extension
+    /// 进程的内存上限只有十几 MB 量级，很容易被系统直接掐掉（现象：VPN 还显示已连接，
+    /// 但扩展已经不响应、代理也不监听了）。收到 256 KB 足够看清 JSON / 小页面的内容。
+    private let captureLimit = 256 * 1024
     /// 请求体上限（超过就放弃这条）
-    private let maxRequestBody = 32 * 1024 * 1024
+    private let maxRequestBody = 4 * 1024 * 1024
 
     // MARK: - 客户端状态
 

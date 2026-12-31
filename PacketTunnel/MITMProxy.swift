@@ -15,6 +15,8 @@ final class MITMProxy {
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "com.zaka.packetlens.proxy")
     private(set) var listenPort: UInt16 = 0
+    /// 代理监听在起来之后又失败时回调（provider 收到后立刻把系统代理撤掉，避免整机断网）
+    var onListenerFailure: (() -> Void)?
 
     private init() {}
 
@@ -53,6 +55,7 @@ final class MITMProxy {
 
         let lock = NSLock()
         var settled = false
+        var becameReady = false
         let settle: (Result<UInt16, Error>) -> Void = { [weak self] result in
             lock.lock()
             let already = settled
@@ -69,11 +72,21 @@ final class MITMProxy {
             os_log("proxy listener -> %{public}@", log: mitmLog, type: .info, String(describing: state))
             switch state {
             case .ready:
+                lock.lock()
+                becameReady = true
+                lock.unlock()
                 settle(.success(port))
             case .failed(let error):
+                lock.lock()
+                let wasReady = becameReady
+                lock.unlock()
                 self?.listener?.cancel()
                 self?.listener = nil
+                self?.listenPort = 0
                 settle(.failure(error))
+                if wasReady {
+                    self?.onListenerFailure?()
+                }
             default:
                 break
             }
@@ -429,7 +442,7 @@ final class TLSFrontendManager {
     private var cursor: UInt16 = 18888
     private let basePort: UInt16 = 18888
     private let maxPort: UInt16 = 28888
-    private let maxFrontends = 48
+    private let maxFrontends = 24
     /// 同一域名连续失败这么多次就转直通
     private let strikesToBypass = 2
     /// 10 秒内这么多不同域名同时失败，基本可以断定是 CA 没被信任

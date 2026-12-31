@@ -244,7 +244,8 @@ final class TunnelController: ObservableObject {
                 result.lines.append("解密失败域名：\(failed.count) 个")
             }
         } else {
-            result.lines.append("扩展：没有响应（隧道没起来或已崩溃）")
+            result.lines.append("扩展：没有响应（扩展进程没起来，或起来后崩了）")
+            result.lines.append("先关掉抓包开关、等 3 秒再打开；网络会立刻恢复")
         }
 
         let port = result.port == 0 ? 8888 : result.port

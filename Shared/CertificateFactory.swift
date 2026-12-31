@@ -516,17 +516,22 @@ final class CertificateFactory {
               let cert = SecCertificateCreateWithData(nil, certData as CFData) else {
             return nil
         }
-        // 根 CA 固定由 RSA 生成（见 generateRootCA），磁盘加载时直接用 RSA 类型；
-        // 这里原来误用了尚未定义的局部变量 key，导致无法编译。
-        let attrs: [String: Any] = [
-            kSecAttrKeyType as String: (kSecAttrKeyTypeRSA as String),
-            kSecAttrKeyClass as String: kSecAttrKeyClassPrivate
-        ]
-        var error: Unmanaged<CFError>?
-        guard let key = SecKeyCreateWithData(keyData as CFData, attrs as CFDictionary, &error) else {
+        // 密钥类型没法从文件里读出来，只能试：先按 EC 解，不行再按 RSA 解。
+        // 原来这里写的是 Self.keyKind(of: key)，而 key 要到下一行才定义 —— 那一行是编不过的。
+        guard let key = Self.rebuildPrivateKey(from: keyData, type: kSecAttrKeyTypeECSECPrimeRandom)
+                ?? Self.rebuildPrivateKey(from: keyData, type: kSecAttrKeyTypeRSA) else {
             return nil
         }
         return StoredCA(cert: cert, key: key, der: certData)
+    }
+
+    private static func rebuildPrivateKey(from data: Data, type: CFString) -> SecKey? {
+        let attrs: [String: Any] = [
+            kSecAttrKeyType as String: type,
+            kSecAttrKeyClass as String: kSecAttrKeyClassPrivate
+        ]
+        var error: Unmanaged<CFError>?
+        return SecKeyCreateWithData(data as CFData, attrs as CFDictionary, &error)
     }
 
     // MARK: - 工具

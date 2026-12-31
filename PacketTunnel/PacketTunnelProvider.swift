@@ -19,6 +19,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var listenPort: UInt16 = 0
     private var startTime = Date()
     private var strayPackets = 0
+    private var drainStopped = false
+    private var drainTicks = 0
+    private var failOpenCount = 0
 
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
         startTime = Date()
@@ -42,7 +45,41 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             candidates.append(p)
         }
 
+        drainStopped = false
+        drainTicks = 0
+        failOpenCount = 0
+        // 代理监听一旦崩掉就立刻撤掉系统代理，否则整机流量全指到一个没人监听的端口 = 断网
+        MITMProxy.shared.onListenerFailure = { [weak self] in
+            self?.failOpen(reason: "代理监听已失效")
+        }
+
         startProxy(candidates: candidates, completionHandler: completionHandler)
+    }
+
+    /// 把系统代理撤掉，让手机网络立刻恢复（抓包功能随之停用，但不会把用户搞成断网）
+    private func failOpen(reason: String) {
+        guard failOpenCount == 0 else { return }
+        failOpenCount += 1
+        proxyStarted = false
+        os_log("撤掉系统代理: %{public}@", log: mitmLog, type: .error, reason)
+
+        let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
+        let ipv4 = NEIPv4Settings(addresses: ["10.66.0.1"], subnetMasks: ["255.255.255.255"])
+        ipv4.includedRoutes = []
+        ipv4.excludedRoutes = [NEIPv4Route.default()]
+        settings.ipv4Settings = ipv4
+        let ipv6 = NEIPv6Settings(addresses: ["fd66:0:0:0:0:0:0:1"], networkPrefixLengths: [128])
+        ipv6.includedRoutes = []
+        ipv6.excludedRoutes = [NEIPv6Route.default()]
+        settings.ipv6Settings = ipv6
+        settings.proxySettings = nil
+        settings.mtu = 1400
+
+        setTunnelNetworkSettings(settings) { error in
+            if let error = error {
+                os_log("撤销系统代理失败: %{public}@", log: mitmLog, type: .error, error.localizedDescription)
+            }
+        }
     }
 
     /// 逐个端口试，直到一个真的起来为止。
@@ -125,6 +162,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     /// 隧道不承载 IP 流量，但要保持 packetFlow 有人读，避免系统报错。
     /// 真读到包说明路由配置不对（包本不该进来）——只计数，供自检提示，不做转发。
     private func startPacketDrain() {
+        guard !drainStopped else { return }
         packetFlow.readPackets { [weak self] packets, protocols in
             guard let self = self else { return }
             if !packets.isEmpty {
@@ -134,12 +172,29 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 }
             }
             _ = protocols
-            self.startPacketDrain()
+            guard !self.drainStopped else { return }
+
+            // 不能同步递归重挂：万一内核在没有包的情况下立刻回调（读失败之后就是这样），
+            // 这里会变成一个死循环，把 provider 的主线程烧死在 100% CPU 上 ——
+            // 表现就是「VPN 显示已连接，但 handleAppMessage 一个都不回」。
+            // 空包一律隔一小会儿再挂，并给整个循环一个上限。
+            let delay: TimeInterval = packets.isEmpty ? 0.25 : 0
+            self.drainTicks += 1
+            if self.drainTicks > 200_000 {
+                os_log("隧道读取循环异常，停止重挂", log: mitmLog, type: .error)
+                self.drainStopped = true
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                self.startPacketDrain()
+            }
         }
     }
 
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
         os_log("stopTunnel: %{public}@", log: mitmLog, type: .info, String(reason.rawValue))
+        drainStopped = true
+        MITMProxy.shared.onListenerFailure = nil
         MITMProxy.shared.stop()
         TLSFrontendManager.shared.stopAll()
         proxyStarted = false
