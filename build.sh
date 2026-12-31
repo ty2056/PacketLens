@@ -45,11 +45,11 @@ fi
 
 echo "==> 假签名（TrollStore）"
 if command -v ldid >/dev/null 2>&1; then
-  ldid -S PacketLens/PacketLens.entitlements "$APP/$APP_NAME"
+  ldid -SPacketLens/PacketLens.entitlements "$APP/$APP_NAME"
 
   TUNNEL_BIN="$APP/PlugIns/PacketTunnel.appex/PacketTunnel"
   if [ -f "$TUNNEL_BIN" ]; then
-    ldid -S PacketTunnel/PacketTunnel.entitlements "$TUNNEL_BIN"
+    ldid -SPacketTunnel/PacketTunnel.entitlements "$TUNNEL_BIN"
   else
     echo "警告: 未找到隧道扩展二进制，扩展可能没被打进去"
   fi
