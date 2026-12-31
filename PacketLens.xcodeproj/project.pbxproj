@@ -1,0 +1,467 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 54;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		E390A1252A102C99528B9B38 /* DER.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9B196961091A585DD54B4B7 /* DER.swift */; };
+		992C3EE583694072FBAB46CD /* DER.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9B196961091A585DD54B4B7 /* DER.swift */; };
+		83693B598C781E44F7E6F90B /* CertificateFactory.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2B64DD138D6E40777888355 /* CertificateFactory.swift */; };
+		CC3F14C47F96B5D5B4349368 /* CertificateFactory.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2B64DD138D6E40777888355 /* CertificateFactory.swift */; };
+		AFBA0BA5126F1D4786B837F5 /* FlowModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 590DB89EE9786CA74EB157E9 /* FlowModels.swift */; };
+		53A73CE896BBE2E631C58FED /* FlowModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 590DB89EE9786CA74EB157E9 /* FlowModels.swift */; };
+		F8F5929389DF37C1C9E359D5 /* FlowStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1135B866837BA60F2FBC725 /* FlowStore.swift */; };
+		2EE2C4557C869A654AC93EDF /* FlowStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1135B866837BA60F2FBC725 /* FlowStore.swift */; };
+		87B36C7662E3DDC1857AC60C /* PacketLensApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4842977BB454E0E2DD300A01 /* PacketLensApp.swift */; };
+		9BCEFAD4DEFAB7ED8931C6FA /* TunnelController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19D611E0A5E9E6E2D44DFE38 /* TunnelController.swift */; };
+		E6422E093580C5813C44A09A /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAFEEF0A58252E58DB1B3E3D /* AppModel.swift */; };
+		F1A5EF167F49B2B61D07CD5E /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 016933B202E151EF9138E7BF /* RootView.swift */; };
+		6E20FA98F65BD074E6A3DABF /* FlowListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC4E3D1C0755BD280E78DB2B /* FlowListView.swift */; };
+		5AFC4308601415C988EE288B /* FlowDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1586AD5C5DFA88C53E74B8C /* FlowDetailView.swift */; };
+		558B45E86FFD2CF54C455A8E /* CertificateView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D807F947896A17342CC19D7 /* CertificateView.swift */; };
+		4F0D3608882C614564E6AD13 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F744F6D6EBF1B44CEF76CC1 /* SettingsView.swift */; };
+		DF592088AC828169355737B4 /* PacketTunnelProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD25045866BC172A45CCB92E /* PacketTunnelProvider.swift */; };
+		DA0A998C25FFC9AB0C21DF18 /* MITMProxy.swift in Sources */ = {isa = PBXBuildFile; fileRef = E41FE1FAF7D2C4FE6E535B7A /* MITMProxy.swift */; };
+		6A9A2A5FECD2DF9F619C7D53 /* HTTPSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFE42943F5B4BB5339E38C55 /* HTTPSession.swift */; };
+		5911BABC545ACEE6DF472998 /* HTTPParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8685B767E928F5AD383F4A42 /* HTTPParser.swift */; };
+		63E4BF8725601249D63865CD /* PacketTunnel.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 4ED1919528CD2F03A28EB4EC /* PacketTunnel.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		DB249DB9D0FF833647E29581 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 31622F5DB5AF44890238D799 /* Assets.xcassets */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		B9B196961091A585DD54B4B7 /* DER.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DER.swift; sourceTree = "<group>"; };
+		D2B64DD138D6E40777888355 /* CertificateFactory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CertificateFactory.swift; sourceTree = "<group>"; };
+		590DB89EE9786CA74EB157E9 /* FlowModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlowModels.swift; sourceTree = "<group>"; };
+		E1135B866837BA60F2FBC725 /* FlowStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlowStore.swift; sourceTree = "<group>"; };
+		4842977BB454E0E2DD300A01 /* PacketLensApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PacketLensApp.swift; sourceTree = "<group>"; };
+		19D611E0A5E9E6E2D44DFE38 /* TunnelController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TunnelController.swift; sourceTree = "<group>"; };
+		EAFEEF0A58252E58DB1B3E3D /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
+		016933B202E151EF9138E7BF /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
+		FC4E3D1C0755BD280E78DB2B /* FlowListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlowListView.swift; sourceTree = "<group>"; };
+		C1586AD5C5DFA88C53E74B8C /* FlowDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlowDetailView.swift; sourceTree = "<group>"; };
+		8D807F947896A17342CC19D7 /* CertificateView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CertificateView.swift; sourceTree = "<group>"; };
+		4F744F6D6EBF1B44CEF76CC1 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		DD25045866BC172A45CCB92E /* PacketTunnelProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PacketTunnelProvider.swift; sourceTree = "<group>"; };
+		E41FE1FAF7D2C4FE6E535B7A /* MITMProxy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MITMProxy.swift; sourceTree = "<group>"; };
+		BFE42943F5B4BB5339E38C55 /* HTTPSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HTTPSession.swift; sourceTree = "<group>"; };
+		8685B767E928F5AD383F4A42 /* HTTPParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HTTPParser.swift; sourceTree = "<group>"; };
+		7500489C1B44023EA5AD63CF /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		09D5268BD6D21C0618D2B95B /* PacketLens.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = PacketLens.entitlements; sourceTree = "<group>"; };
+		E6ED61C07E06BAF616C3F56E /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		93AAE59FA7802AB3A22AC845 /* PacketTunnel.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = PacketTunnel.entitlements; sourceTree = "<group>"; };
+		D44435C284287339D3B31E0F /* PacketLens.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PacketLens.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		4ED1919528CD2F03A28EB4EC /* PacketTunnel.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = PacketTunnel.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		31622F5DB5AF44890238D799 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		518DA81DB9B99529C0C0AEBE = {
+			isa = PBXGroup;
+			children = (
+				82CF2A43A7100F086D7FCFDD /* PacketLens */,
+				C96EB7C75EBC21A7853E3F69 /* PacketTunnel */,
+				9CB302E9C7F6377B351DBEAB /* Shared */,
+				547D009064F7C3F13BEF3460 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		82CF2A43A7100F086D7FCFDD /* PacketLens */ = {
+			isa = PBXGroup;
+			children = (
+				4842977BB454E0E2DD300A01 /* PacketLensApp.swift */,
+				19D611E0A5E9E6E2D44DFE38 /* TunnelController.swift */,
+				EAFEEF0A58252E58DB1B3E3D /* AppModel.swift */,
+				29AC9F3F890EAF73DB9E7C81 /* Views */,
+				31622F5DB5AF44890238D799 /* Assets.xcassets */,
+				7500489C1B44023EA5AD63CF /* Info.plist */,
+				09D5268BD6D21C0618D2B95B /* PacketLens.entitlements */,
+			);
+			path = PacketLens;
+			sourceTree = "<group>";
+		};
+		29AC9F3F890EAF73DB9E7C81 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				016933B202E151EF9138E7BF /* RootView.swift */,
+				FC4E3D1C0755BD280E78DB2B /* FlowListView.swift */,
+				C1586AD5C5DFA88C53E74B8C /* FlowDetailView.swift */,
+				8D807F947896A17342CC19D7 /* CertificateView.swift */,
+				4F744F6D6EBF1B44CEF76CC1 /* SettingsView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		C96EB7C75EBC21A7853E3F69 /* PacketTunnel */ = {
+			isa = PBXGroup;
+			children = (
+				DD25045866BC172A45CCB92E /* PacketTunnelProvider.swift */,
+				E41FE1FAF7D2C4FE6E535B7A /* MITMProxy.swift */,
+				BFE42943F5B4BB5339E38C55 /* HTTPSession.swift */,
+				8685B767E928F5AD383F4A42 /* HTTPParser.swift */,
+				E6ED61C07E06BAF616C3F56E /* Info.plist */,
+				93AAE59FA7802AB3A22AC845 /* PacketTunnel.entitlements */,
+			);
+			path = PacketTunnel;
+			sourceTree = "<group>";
+		};
+		9CB302E9C7F6377B351DBEAB /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				B9B196961091A585DD54B4B7 /* DER.swift */,
+				D2B64DD138D6E40777888355 /* CertificateFactory.swift */,
+				590DB89EE9786CA74EB157E9 /* FlowModels.swift */,
+				E1135B866837BA60F2FBC725 /* FlowStore.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		547D009064F7C3F13BEF3460 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				D44435C284287339D3B31E0F /* PacketLens.app */,
+				4ED1919528CD2F03A28EB4EC /* PacketTunnel.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		BAE1492BDE49D13FF7E211EB /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				63E4BF8725601249D63865CD /* PacketTunnel.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		8519DAF7E2B8B5F7A4EE5235 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E33A3F03C103D5EF47A0B176 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXResourcesBuildPhase section */
+		69D08627A724770707956A29 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				DB249DB9D0FF833647E29581 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F6783671D308C86E4881DA4F /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		14903098C8CE3C74D733A1B0 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E390A1252A102C99528B9B38 /* DER.swift in Sources */,
+				83693B598C781E44F7E6F90B /* CertificateFactory.swift in Sources */,
+				AFBA0BA5126F1D4786B837F5 /* FlowModels.swift in Sources */,
+				F8F5929389DF37C1C9E359D5 /* FlowStore.swift in Sources */,
+				87B36C7662E3DDC1857AC60C /* PacketLensApp.swift in Sources */,
+				9BCEFAD4DEFAB7ED8931C6FA /* TunnelController.swift in Sources */,
+				E6422E093580C5813C44A09A /* AppModel.swift in Sources */,
+				F1A5EF167F49B2B61D07CD5E /* RootView.swift in Sources */,
+				6E20FA98F65BD074E6A3DABF /* FlowListView.swift in Sources */,
+				5AFC4308601415C988EE288B /* FlowDetailView.swift in Sources */,
+				558B45E86FFD2CF54C455A8E /* CertificateView.swift in Sources */,
+				4F0D3608882C614564E6AD13 /* SettingsView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		4890E70812B161D1BB67488F /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				992C3EE583694072FBAB46CD /* DER.swift in Sources */,
+				CC3F14C47F96B5D5B4349368 /* CertificateFactory.swift in Sources */,
+				53A73CE896BBE2E631C58FED /* FlowModels.swift in Sources */,
+				2EE2C4557C869A654AC93EDF /* FlowStore.swift in Sources */,
+				DF592088AC828169355737B4 /* PacketTunnelProvider.swift in Sources */,
+				DA0A998C25FFC9AB0C21DF18 /* MITMProxy.swift in Sources */,
+				6A9A2A5FECD2DF9F619C7D53 /* HTTPSession.swift in Sources */,
+				5911BABC545ACEE6DF472998 /* HTTPParser.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXContainerItemProxy section */
+		E7600ED144DE2B06407ACC2F /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 5EB38DAFB3AF2FAAB6DB4131 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C90B225A36FEDCBE62680375;
+			remoteInfo = PacketTunnel;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXTargetDependency section */
+		C358DC56FD9B009A970E5056 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = C90B225A36FEDCBE62680375 /* PacketTunnel */;
+			targetProxy = E7600ED144DE2B06407ACC2F /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin PBXNativeTarget section */
+		097B000A68E2A27F5C5C2804 /* PacketLens */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C6F40E7AA4ED93046CE5ACC4 /* Build configuration list for PBXNativeTarget "PacketLens" */;
+			buildPhases = (
+				14903098C8CE3C74D733A1B0 /* Sources */,
+				8519DAF7E2B8B5F7A4EE5235 /* Frameworks */,
+				69D08627A724770707956A29 /* Resources */,
+				BAE1492BDE49D13FF7E211EB /* Embed App Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				C358DC56FD9B009A970E5056 /* PBXTargetDependency */,
+			);
+			name = PacketLens;
+			productName = PacketLens;
+			productReference = D44435C284287339D3B31E0F /* PacketLens.app */;
+			productType = "com.apple.product-type.application";
+		};
+		C90B225A36FEDCBE62680375 /* PacketTunnel */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 3C50CB39AB06FDA5ABD2491B /* Build configuration list for PBXNativeTarget "PacketTunnel" */;
+			buildPhases = (
+				4890E70812B161D1BB67488F /* Sources */,
+				E33A3F03C103D5EF47A0B176 /* Frameworks */,
+				F6783671D308C86E4881DA4F /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = PacketTunnel;
+			productName = PacketTunnel;
+			productReference = 4ED1919528CD2F03A28EB4EC /* PacketTunnel.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		5EB38DAFB3AF2FAAB6DB4131 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1400;
+				LastUpgradeCheck = 1400;
+				TargetAttributes = {
+					097B000A68E2A27F5C5C2804 = {
+						CreatedOnToolsVersion = 14.0;
+					};
+					C90B225A36FEDCBE62680375 = {
+						CreatedOnToolsVersion = 14.0;
+					};
+				};
+			};
+			buildConfigurationList = 7EF2517A8FE63F4681EC5EEA /* Build configuration list for PBXProject "PacketLens" */;
+			compatibilityVersion = "Xcode 13.0";
+			developmentRegion = zh_CN;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				zh_CN,
+				en,
+				Base,
+			);
+			mainGroup = 518DA81DB9B99529C0C0AEBE;
+			productRefGroup = 547D009064F7C3F13BEF3460 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				097B000A68E2A27F5C5C2804 /* PacketLens */,
+				C90B225A36FEDCBE62680375 /* PacketTunnel */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin XCBuildConfiguration section */
+		969595A508627F35A110362C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = NO;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				COPY_PHASE_STRIP = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				MTL_FAST_MATH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				CODE_SIGN_IDENTITY = "";
+				CODE_SIGNING_REQUIRED = NO;
+				CODE_SIGNING_ALLOWED = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = ("DEBUG=1", "$(inherited)", );
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		4C95F91A6D5CD87BB5DB8FDD /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = NO;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				COPY_PHASE_STRIP = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				MTL_FAST_MATH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				CODE_SIGN_IDENTITY = "";
+				CODE_SIGNING_REQUIRED = NO;
+				CODE_SIGNING_ALLOWED = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		4D0D3CAA2E7373F7E7F8A988 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_PREVIEWS = YES;
+				INFOPLIST_FILE = PacketLens/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", );
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.zaka.packetlens;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				CODE_SIGN_ENTITLEMENTS = PacketLens/PacketLens.entitlements;
+			};
+			name = Debug;
+		};
+		8A68F4A73868E28219E15835 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_PREVIEWS = YES;
+				INFOPLIST_FILE = PacketLens/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", );
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.zaka.packetlens;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				CODE_SIGN_ENTITLEMENTS = PacketLens/PacketLens.entitlements;
+			};
+			name = Release;
+		};
+		A3D2B1D2F8BE681A249CD70F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_FILE = PacketTunnel/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", );
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.zaka.packetlens.tunnel;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				CODE_SIGN_ENTITLEMENTS = PacketTunnel/PacketTunnel.entitlements;
+			};
+			name = Debug;
+		};
+		C9D60891C318265EB85FA88F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_FILE = PacketTunnel/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", );
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.zaka.packetlens.tunnel;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				CODE_SIGN_ENTITLEMENTS = PacketTunnel/PacketTunnel.entitlements;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		7EF2517A8FE63F4681EC5EEA /* Build configuration list for PBXProject "PacketLens" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				969595A508627F35A110362C /* Debug */,
+				4C95F91A6D5CD87BB5DB8FDD /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C6F40E7AA4ED93046CE5ACC4 /* Build configuration list for PBXNativeTarget "PacketLens" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4D0D3CAA2E7373F7E7F8A988 /* Debug */,
+				8A68F4A73868E28219E15835 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		3C50CB39AB06FDA5ABD2491B /* Build configuration list for PBXNativeTarget "PacketTunnel" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A3D2B1D2F8BE681A249CD70F /* Debug */,
+				C9D60891C318265EB85FA88F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+	};
+	rootObject = 5EB38DAFB3AF2FAAB6DB4131 /* Project object */;
+}

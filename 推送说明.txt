@@ -1,0 +1,78 @@
+PacketLens 推到 GitHub —— 三分钟版
+=========================================
+
+这个包里的 PacketLens 目录已经是一个完整的 git 仓库，
+第一个 commit 已经打好了（30 个文件、.gitignore 也配好了），
+你只要接上自己的远程仓库 push 一次就行。
+
+
+第一步：在 GitHub 上建空仓库
+-----------------------------------------
+打开 https://github.com/new
+  · Repository name 填 PacketLens
+  · 选 Private 或 Public 都行
+  · ⚠️ 下面的 "Add a README file" / "Add .gitignore" / "Choose a license"
+    三个都不要勾，全部留空
+  · 点 Create repository
+
+建好后页面上会给你一个地址，两种形态随便用：
+  https://github.com/你的用户名/PacketLens.git
+  git@github.com:你的用户名/PacketLens.git
+
+
+第二步：本机推送（Mac 上，终端里）
+-----------------------------------------
+解压这个包，进到 PacketLens 目录：
+
+    cd 解压后的路径/PacketLens
+
+    # 接上远程（把地址换成你自己的）
+    git remote add origin https://github.com/你的用户名/PacketLens.git
+
+    # 推上去
+    git push -u origin main
+
+如果提示分支名不存在，先确认一下当前分支：
+
+    git branch
+    # 如果显示的是 master 而不是 main：
+    git branch -M main
+    git push -u origin main
+
+用 HTTPS 推的话，密码那一步要填 Personal Access Token，不是账号密码：
+  GitHub → 右上角头像 → Settings → Developer settings
+  → Personal access tokens → Tokens (classic) → Generate new token
+  → 勾 repo 这一项 → 生成 → 复制那串 ghp_ 开头的当密码用
+
+嫌麻烦就用 SSH：
+    ssh-keygen -t ed25519 -C "你的邮箱"      # 一路回车
+    pbcopy < ~/.ssh/id_ed25519.pub           # 复制公钥
+  GitHub → Settings → SSH and GPG keys → New SSH key → 粘贴
+  然后远程地址用 git@github.com:你的用户名/PacketLens.git
+
+
+第三步：让 Actions 帮你出 ipa
+-----------------------------------------
+推上去之后，仓库页面上：
+  · 点顶部的 Actions 标签
+  · 左边选 "Build IPA"
+  · 右边点 "Run workflow" → 绿色的 Run workflow 按钮
+  · 等 8~15 分钟（macOS runner 跑 xcodebuild）
+  · 跑完点进这次运行，页面底部 Artifacts 里下 PacketLens-ipa
+  · 解压得到 PacketLens.ipa
+
+这个 workflow 文件已经在 .github/workflows/build.yml，不用你改。
+注意：第一次跑大概率会有几个编译小错，报错日志复制出来发我，我直接改。
+我这台机器没有 macOS，没法真编译，这一点前面说过了。
+
+
+附：PacketLens.bundle 是备用
+-----------------------------------------
+如果上面的 zip 里的 .git 因为拷来拷去出问题，用 bundle 重建：
+
+    git clone PacketLens.bundle PacketLens
+    cd PacketLens
+    git remote set-url origin https://github.com/你的用户名/PacketLens.git
+    git push -u origin main
+
+bundle 里带着完整历史，clone 出来跟原仓库一模一样。

@@ -1,0 +1,158 @@
+import SwiftUI
+
+struct SettingsView: View {
+
+    @EnvironmentObject var model: AppModel
+    @EnvironmentObject var tunnel: TunnelController
+
+    @State private var showClearConfirm = false
+    @State private var storageText = "-"
+    @State private var showAbout = false
+
+    var body: some View {
+        NavigationView {
+            List {
+                // 连接
+                Section {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("抓包状态")
+                                .font(.system(size: 14, weight: .medium))
+                            Text(tunnel.statusText)
+                                .font(.system(size: 11))
+                                .foregroundColor(tunnel.isRunning ? .plAccent : .secondary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { tunnel.isRunning },
+                            set: { newValue in
+                                Task {
+                                    if newValue {
+                                        await tunnel.start()
+                                    } else {
+                                        tunnel.stop()
+                                    }
+                                }
+                            }
+                        ))
+                        .labelsHidden()
+                    }
+
+                    if let error = tunnel.lastError {
+                        Text(error)
+                            .font(.system(size: 11))
+                            .foregroundColor(.red)
+                    }
+                } header: {
+                    Text("隧道")
+                } footer: {
+                    Text("开启后系统会提示添加 VPN 配置，点「允许」并验证面容/密码即可。")
+                }
+
+                // 显示
+                Section {
+                    Toggle(isOn: Binding(
+                        get: { model.autoRefresh },
+                        set: { model.setAutoRefresh($0) }
+                    )) {
+                        Text("实时刷新列表")
+                            .font(.system(size: 14))
+                    }
+                } header: {
+                    Text("显示")
+                }
+
+                // 数据
+                Section {
+                    HStack {
+                        Text("记录条数").font(.system(size: 14))
+                        Spacer()
+                        Text("\(model.flows.count)")
+                            .font(.system(size: 13, design: .monospaced))
+                            .foregroundColor(.secondary)
+                    }
+
+                    HStack {
+                        Text("占用空间").font(.system(size: 14))
+                        Spacer()
+                        Text(storageText)
+                            .font(.system(size: 13, design: .monospaced))
+                            .foregroundColor(.secondary)
+                    }
+
+                    Button(role: .destructive) {
+                        showClearConfirm = true
+                    } label: {
+                        Text("清空所有记录")
+                            .font(.system(size: 14))
+                    }
+                } header: {
+                    Text("数据")
+                }
+
+                // 说明
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        bullet("能抓到", "走系统网络设置（NSURLSession / WebKit / 大多数 App 的 HTTP 流量）")
+                        bullet("抓不到", "自带网络栈、不走系统代理的 App，以及证书固定（SSL Pinning）的目标")
+                        bullet("范围", "仅 HTTP/HTTPS；不做原始 TCP/UDP 抓包")
+                    }
+                    .padding(.vertical, 4)
+                } header: {
+                    Text("能力说明")
+                }
+
+                Section {
+                    HStack {
+                        Text("版本").font(.system(size: 14))
+                        Spacer()
+                        Text("1.0.0").font(.system(size: 13, design: .monospaced)).foregroundColor(.secondary)
+                    }
+                    HStack {
+                        Text("引擎").font(.system(size: 14))
+                        Spacer()
+                        Text("MITM + 动态签发").font(.system(size: 12)).foregroundColor(.secondary)
+                    }
+                } header: {
+                    Text("关于")
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear { updateStorage() }
+        }
+        .navigationViewStyle(StackNavigationViewStyle())
+        .alert("清空所有抓包记录？", isPresented: $showClearConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("清空", role: .destructive) {
+                model.clear()
+                updateStorage()
+            }
+        }
+    }
+
+    private func bullet(_ title: String, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(.plAccent)
+                .frame(width: 44, alignment: .leading)
+            Text(text)
+                .font(.system(size: 11))
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func updateStorage() {
+        let bytes = FlowStore.shared.totalSize()
+        if bytes > 1024 * 1024 {
+            storageText = String(format: "%.1f MB", Double(bytes) / 1024 / 1024)
+        } else if bytes > 1024 {
+            storageText = String(format: "%.0f KB", Double(bytes) / 1024)
+        } else {
+            storageText = "\(bytes) B"
+        }
+    }
+}
