@@ -15,7 +15,7 @@ jobs:
         run: xcodebuild -version
 
       - name: Install ldid
-        run: brew install ldid
+        run: brew install ldid-procursus
 
       - name: Build
         run: |
