@@ -1,78 +1,118 @@
 PacketLens 推到 GitHub —— 三分钟版
 =========================================
 
-这个包里的 PacketLens 目录已经是一个完整的 git 仓库，
-第一个 commit 已经打好了（30 个文件、.gitignore 也配好了），
-你只要接上自己的远程仓库 push 一次就行。
+这个包里的 PacketLens 目录已经是一个完整的 git 仓库：
+  · 第一个 commit 已打好（31 个文件）
+  · 分支名已经是 main（和 GitHub 默认分支一致，不用再改名）
+  · .gitignore 已配好（忽略 build/、DerivedData/、xcuserdata/、*.ipa）
+
+目标仓库：https://github.com/ty2056/PacketLens
 
 
-第一步：在 GitHub 上建空仓库
+⚠️ 第一步有个坑，先看这里
+-----------------------------------------
+你在建仓库那个页面上，"Add README" 是开着的（蓝色 On）。
+必须把它切到 Off（点一下开关变灰）。
+
+原因：勾了它，GitHub 会先往这个仓库里塞一个 README.md 的提交，
+你本地再推就会报错：
+
+    ! [rejected] main -> main (fetch first)
+
+本地这份工程里本来就有自己的 README.md，别让 GitHub 再造一个。
+
+
+第一步：建空仓库
 -----------------------------------------
 打开 https://github.com/new
-  · Repository name 填 PacketLens
-  · 选 Private 或 Public 都行
-  · ⚠️ 下面的 "Add a README file" / "Add .gitignore" / "Choose a license"
-    三个都不要勾，全部留空
-  · 点 Create repository
+  · Owner：ty2056
+  · Repository name：PacketLens
+  · Description：留空没事
+  · Visibility：Public（建议，理由见文末）
+  · Add README      → 关掉（Off）     ★ 关键
+  · Add .gitignore  → No .gitignore   （本地已经有自己的了）
+  · Add license     → No license
+  · Choose hash algorithm：保持 SHA-1 不动
+  · 点最下面的 Create repository
 
-建好后页面上会给你一个地址，两种形态随便用：
-  https://github.com/你的用户名/PacketLens.git
-  git@github.com:你的用户名/PacketLens.git
+建完页面显示的是空仓库，给一条 git remote add 的命令，正常。
 
 
-第二步：本机推送（Mac 上，终端里）
+第二步：把本机这份推上去（在你的 Mac 上，终端里）
 -----------------------------------------
 解压这个包，进到 PacketLens 目录：
 
     cd 解压后的路径/PacketLens
 
-    # 接上远程（把地址换成你自己的）
-    git remote add origin https://github.com/你的用户名/PacketLens.git
-
-    # 推上去
+    git remote add origin https://github.com/ty2056/PacketLens.git
     git push -u origin main
 
-如果提示分支名不存在，先确认一下当前分支：
+就这两行。分支已经叫 main，不会再遇到 refspec 找不到的报错。
 
-    git branch
-    # 如果显示的是 master 而不是 main：
-    git branch -M main
-    git push -u origin main
+如果刚才没听劝、README 勾着就把仓库建了
+-----------------------------------------
+这时远程已经有一个 GitHub 生成的提交，直接推会被拒。
+仓库是全新的、里面就一个自动生成的 README.md，没有别的提交，
+本地的 README.md 才是要用的那一份，所以直接覆盖掉它：
 
-用 HTTPS 推的话，密码那一步要填 Personal Access Token，不是账号密码：
+    git push -u origin main --force
+
+（--force 只在这个场景用：远程除了自动 README 什么都没有。
+  推完刷新仓库页面，README 显示的就是本工程的那份。）
+
+
+第二步的账号密码
+-----------------------------------------
+HTTPS 推送要密码时，填 Personal Access Token，不是 GitHub 登录密码
+（GitHub 早就停用密码推代码了）。
+
   GitHub → 右上角头像 → Settings → Developer settings
   → Personal access tokens → Tokens (classic) → Generate new token
-  → 勾 repo 这一项 → 生成 → 复制那串 ghp_ 开头的当密码用
+  → 勾 repo → 生成 → 复制 ghp_ 开头的串，粘到终端要密码的地方
 
 嫌麻烦就用 SSH：
     ssh-keygen -t ed25519 -C "你的邮箱"      # 一路回车
     pbcopy < ~/.ssh/id_ed25519.pub           # 复制公钥
   GitHub → Settings → SSH and GPG keys → New SSH key → 粘贴
-  然后远程地址用 git@github.com:你的用户名/PacketLens.git
+
+    git remote set-url origin git@github.com:ty2056/PacketLens.git
+    git push -u origin main
 
 
 第三步：让 Actions 帮你出 ipa
 -----------------------------------------
 推上去之后，仓库页面上：
-  · 点顶部的 Actions 标签
+  · 点顶部 Actions 标签
   · 左边选 "Build IPA"
-  · 右边点 "Run workflow" → 绿色的 Run workflow 按钮
-  · 等 8~15 分钟（macOS runner 跑 xcodebuild）
+  · 右边点 "Run workflow" → 绿色确认按钮
+  · 等 8~15 分钟（macOS runner 里跑 xcodebuild）
   · 跑完点进这次运行，页面底部 Artifacts 里下 PacketLens-ipa
-  · 解压得到 PacketLens.ipa
+  · 解压得到 PacketLens.ipa，传到手机，用 TrollStore 装
 
-这个 workflow 文件已经在 .github/workflows/build.yml，不用你改。
-注意：第一次跑大概率会有几个编译小错，报错日志复制出来发我，我直接改。
-我这台机器没有 macOS，没法真编译，这一点前面说过了。
+workflow 已经在 .github/workflows/build.yml，不用改。
+push 到 main 分支还会自动触发一次，你甚至可以不手动点。
+
+注意：第一次跑大概率有几个编译小错（我这边没有 macOS，没真编译过），
+把报错日志复制出来发我，我直接改。
+
+
+为什么建议 Public
+-----------------------------------------
+你自己的 Actions 免费额度：私有仓库 macOS runner 按 10 倍算分钟数，
+2000 分钟/月折算下来只够跑两三回，改几次代码就见底了。
+公开仓库的 Actions 不限额，随便跑。
+
+代价是代码公开可见。你要是介意，就先建 Private，用完了再翻成 Public，
+或者你本地有 Mac 的话直接 ./build.sh 也是一样的效果。
 
 
 附：PacketLens.bundle 是备用
 -----------------------------------------
-如果上面的 zip 里的 .git 因为拷来拷去出问题，用 bundle 重建：
+如果包里的 .git 因为拷来拷去出问题，用 bundle 重建：
 
     git clone PacketLens.bundle PacketLens
     cd PacketLens
-    git remote set-url origin https://github.com/你的用户名/PacketLens.git
+    git remote set-url origin https://github.com/ty2056/PacketLens.git
     git push -u origin main
 
-bundle 里带着完整历史，clone 出来跟原仓库一模一样。
+bundle 里带完整历史，clone 出来跟原仓库一模一样。
