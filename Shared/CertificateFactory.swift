@@ -464,10 +464,9 @@ final class CertificateFactory {
               let cert = SecCertificateCreateWithData(nil, certData as CFData) else {
             return nil
         }
+        // 根 CA 固定由 ensureRootCA() 用 generateRSAKey() 生成，磁盘上的 ca.key 即 RSA 私钥
         let attrs: [String: Any] = [
-            kSecAttrKeyType as String: (Self.keyKind(of: key) == .ec
-                ? (kSecAttrKeyTypeECSECPrimeRandom as String)
-                : (kSecAttrKeyTypeRSA as String)),
+            kSecAttrKeyType as String: (kSecAttrKeyTypeRSA as String),
             kSecAttrKeyClass as String: kSecAttrKeyClassPrivate
         ]
         var error: Unmanaged<CFError>?
