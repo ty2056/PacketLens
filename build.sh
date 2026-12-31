@@ -71,15 +71,100 @@ if command -v ldid >/dev/null 2>&1; then
     exit 1
   fi
 else
-  echo "   未安装 ldid，跳过假签名（TrollStore 会拒绝安装）"
-  echo "   安装: brew install ldid"
+  echo ""
+  echo "!!! 没装 ldid，无法假签名"
+  echo "!!! 这样打出来的 ipa 结构上不完整，TrollStore 会拒绝安装、或者装上启动即被杀"
+  echo "!!! 先装: brew install ldid"
+  exit 1
 fi
+
+# ------------------------------------------------------------------
+# 签名完整性校验
+#
+# 静态审查里最常见的误判是「包里没有 _CodeSignature 目录 = 没签名」。
+# TrollStore 走的是 ad-hoc（ldid）签名：签名数据是直接嵌进 Mach-O 的
+# LC_CODE_SIGNATURE 段里的，不需要 _CodeSignature 这个目录。
+# 所以这里直接查二进制里那三个东西：签名段在不在、entitlement 在不在、有没有特权项。
+# ------------------------------------------------------------------
+echo "==> 校验签名与权限"
+verify_binary() {
+  local bin="$1"
+  local label="$2"
+  local require_ne="$3"
+
+  if [ ! -f "$bin" ]; then
+    echo "!!! $label 二进制不存在: $bin"
+    exit 1
+  fi
+
+  # 1) 签名数据段
+  if ! otool -l "$bin" 2>/dev/null | grep -q LC_CODE_SIGNATURE; then
+    echo "!!! $label 没有 LC_CODE_SIGNATURE —— 这个二进制没被签名"
+    exit 1
+  fi
+
+  # 2) 关键权限
+  local ent
+  ent="$(ldid -e "$bin" 2>/dev/null || true)"
+  if [ -z "$ent" ]; then
+    echo "!!! $label 取不到 entitlements"
+    exit 1
+  fi
+  case "$ent" in
+    *networkextension*) : ;;
+    *) echo "!!! $label 缺少 com.apple.developer.networking.networkextension（扩展会被系统拒绝加载）"; exit 1 ;;
+  esac
+  if [ "$require_ne" = "1" ]; then
+    case "$ent" in
+      *packet-tunnel-provider*) : ;;
+      *) echo "!!! $label 缺少 packet-tunnel-provider"; exit 1 ;;
+    esac
+  fi
+
+  # 3) 会让进程启动即被杀的特权项
+  case "$ent" in
+    *no-sandbox*)
+      echo "!!! $label 带了 com.apple.private.security.no-sandbox"
+      echo "!!! 这个权限只有 Apple 平台签名能用，假签名带上会闪退"
+      exit 1 ;;
+  esac
+
+  echo "   OK  $label"
+}
+
+verify_binary "$APP/$APP_NAME" "主 App" 0
+if [ -f "$APP/PlugIns/PacketTunnel.appex/PacketTunnel" ]; then
+  verify_binary "$APP/PlugIns/PacketTunnel.appex/PacketTunnel" "隧道扩展" 1
+else
+  echo "!!! 没找到 PlugIns/PacketTunnel.appex/PacketTunnel"
+  echo "!!! 扩展没打进去，抓包功能在手机上根本不存在"
+  exit 1
+fi
+
+# 4) 扩展的嵌入位置和 NSExtensionPoint 必须是 packet-tunnel
+if ! /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" \
+      "$APP/PlugIns/PacketTunnel.appex/Info.plist" 2>/dev/null | grep -q "packet-tunnel"; then
+  echo "!!! 扩展的 NSExtensionPointIdentifier 不是 packet-tunnel"
+  exit 1
+fi
+echo "   扩展点、权限、签名段全部校验通过"
 
 echo "==> 打包 ipa"
 rm -rf "$OUT/Payload" "$OUT/$IPA_NAME"
 mkdir -p "$OUT/Payload"
 cp -R "$APP" "$OUT/Payload/"
 (cd "$OUT" && zip -qry "$IPA_NAME" Payload)
+
+# 打包后再验一次：ipa 里必须真的有主程序、扩展、以及签名段
+if ! unzip -l "$OUT/$IPA_NAME" | grep -q "Payload/$APP_NAME.app/$APP_NAME"; then
+  echo "!!! ipa 里没有主程序"
+  exit 1
+fi
+if ! unzip -l "$OUT/$IPA_NAME" | grep -q "Payload/$APP_NAME.app/PlugIns/PacketTunnel.appex/PacketTunnel"; then
+  echo "!!! ipa 里没有隧道扩展"
+  exit 1
+fi
+echo "   ipa 结构校验通过（主程序 + 扩展）"
 
 SIZE=$(du -h "$OUT/$IPA_NAME" | cut -f1)
 echo ""

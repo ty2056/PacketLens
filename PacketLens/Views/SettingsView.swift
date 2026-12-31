@@ -1,4 +1,5 @@
 import SwiftUI
+import Foundation
 
 struct SettingsView: View {
 
@@ -13,6 +14,9 @@ struct SettingsView: View {
     @State private var bypassAll = false
     @State private var syncNote = ""
     @State private var syncing = false
+
+    /// 认证/会话类头是否遮盖（默认开）。关掉之后详情页和 HAR 都是原始值。
+    @AppStorage("pl.redactHeaders") private var redactHeaders = true
 
     var body: some View {
         NavigationView {
@@ -92,7 +96,7 @@ struct SettingsView: View {
                         }
                     } label: {
                         HStack {
-                            Text("从扩展同步记录")
+                            Text("立即同步记录")
                                 .font(.system(size: 14))
                             Spacer()
                             if syncing {
@@ -103,6 +107,16 @@ struct SettingsView: View {
 
                     if !syncNote.isEmpty {
                         Text(syncNote)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(.secondary)
+                    }
+
+                    // 记录是自动同步的（每 2 秒一次）。这里常显「多久之前同步过」，
+                    // 用户能立刻分清「真没流量」和「同步停了」。
+                    HStack {
+                        Text("最近同步").font(.system(size: 12))
+                        Spacer()
+                        Text(syncStatusText)
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundColor(.secondary)
                     }
@@ -169,6 +183,23 @@ struct SettingsView: View {
                             .foregroundColor(.secondary)
                     }
 
+                    Picker(selection: Binding(
+                        get: { FlowStore.retainDays },
+                        set: { days in
+                            UserDefaults.standard.set(days, forKey: FlowStore.retainDaysKey)
+                            // 扩展是另一个进程，得单独告诉它
+                            Task { await self.tunnel.pushRetainDays() }
+                        }
+                    )) {
+                        Text("1 天").tag(1)
+                        Text("3 天").tag(3)
+                        Text("7 天").tag(7)
+                        Text("14 天").tag(14)
+                        Text("30 天").tag(30)
+                    } label: {
+                        Text("自动清理").font(.system(size: 14))
+                    }
+
                     Button(role: .destructive) {
                         showClearConfirm = true
                     } label: {
@@ -177,13 +208,34 @@ struct SettingsView: View {
                     }
                 } header: {
                     Text("数据")
+                } footer: {
+                    Text("抓包内容里有 token、cookie、请求体，留存越久风险越大。超过保留期的记录会自动删掉。")
+                }
+
+                // 隐私
+                Section {
+                    Toggle(isOn: $redactHeaders) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("遮盖认证信息")
+                                .font(.system(size: 14))
+                            Text("Authorization、Cookie、Set-Cookie 以及各种 token 的值默认显示成 ••••，导出 HAR 时同样遮盖。")
+                                .font(.system(size: 11))
+                                .foregroundColor(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                } header: {
+                    Text("隐私")
+                } footer: {
+                    Text("记录文件按 iOS 数据保护级别写入（首次解锁后可读），设备锁屏不影响后台抓包。根证书私钥只在设备上生成并保存，不会进描述文件，也不会进抓包记录。")
                 }
 
                 // 说明
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
                         bullet("能抓到", "走系统网络设置（NSURLSession / WebKit / 大多数 App 的 HTTP 流量）")
-                        bullet("抓不到", "自带网络栈、不走系统代理的 App，以及证书固定（SSL Pinning）的目标")
+                        bullet("抓不到", "自带网络栈、不走系统代理的 App；强制 HTTP/2 的客户端；证书固定（SSL Pinning）的目标")
+                        bullet("会标注", "上面这几种会以「直通」出现在列表里，并写明原因，不会静默丢弃也不影响其他域名解密")
                         bullet("范围", "仅 HTTP/HTTPS；不做原始 TCP/UDP 抓包")
                     }
                     .padding(.vertical, 4)
@@ -195,7 +247,7 @@ struct SettingsView: View {
                     HStack {
                         Text("版本").font(.system(size: 14))
                         Spacer()
-                        Text("3.2.0").font(.system(size: 13, design: .monospaced)).foregroundColor(.secondary)
+                        Text("3.4.0").font(.system(size: 13, design: .monospaced)).foregroundColor(.secondary)
                     }
                     HStack {
                         Text("引擎").font(.system(size: 14))
@@ -219,6 +271,15 @@ struct SettingsView: View {
                 updateStorage()
             }
         }
+    }
+
+    /// 「刚刚 / N 秒前 / 未同步」
+    private var syncStatusText: String {
+        guard let last = tunnel.lastSyncAt else { return "未同步" }
+        let ago = Int(Date().timeIntervalSince(last))
+        if ago < 3 { return "刚刚（\(tunnel.lastSyncCount) 条）" }
+        if ago < 60 { return "\(ago) 秒前（\(tunnel.lastSyncCount) 条）" }
+        return "\(ago / 60) 分钟前（\(tunnel.lastSyncCount) 条）"
     }
 
     private func bullet(_ title: String, _ text: String) -> some View {

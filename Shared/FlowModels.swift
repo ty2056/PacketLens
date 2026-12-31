@@ -28,6 +28,100 @@ public enum FlowStatus: String, Codable {
     case failed
 }
 
+// MARK: - 解密去向
+
+/// 这条流量最后被怎么处理了。
+///
+/// 为什么要显式记下来：直通和失败在界面上长得很像（都没有 statusCode），
+/// 用户看到一条没有内容的记录会以为抓包坏了。标清楚「这条没解密、为什么没解密」，
+/// 比让用户猜「是不是我证书没装对」有用得多。
+public enum FlowTransport: String, Codable {
+    /// 走完了 TLS 解密 + HTTP 解析
+    case decrypted
+    /// 没解密，原始字节直通（证书固定 / 强制 h2 / 用户手动加入直通名单）
+    case passthrough
+    /// 建立隧道后是原始双向字节流（WebSocket / 101）
+    case tunnel
+    /// 连解密都没走到，直接失败
+    case failed
+
+    public var label: String {
+        switch self {
+        case .decrypted: return "解密"
+        case .passthrough: return "直通"
+        case .tunnel: return "隧道"
+        case .failed: return "失败"
+        }
+    }
+}
+
+/// 没解开的原因分类。界面按这个显示短标签，不再只给一句含糊的 note。
+public enum BypassReason: String, Codable {
+    case userBypassAll      // 用户开了「只转发不解密」
+    case userHostList       // 用户手动把域名加进直通
+    case certificatePinning // 连续握手失败，基本可判定证书固定
+    case tlsHandshakeFailed // 客户端拒绝了我们签的证书（未信任 / 固定，二者分不出来）
+    case forcedHTTP2        // 客户端硬发 h2 前言
+    case caNotTrusted       // 签名身份造不出来 / 根证书疑似没被信任
+    case frontendExhausted  // TLS 前端创建失败
+    case oversized          // 请求体超限
+    case protocolError      // 解析不了
+    case upstream           // 上游断开等网络原因
+    case unknown
+
+    public var label: String {
+        switch self {
+        case .userBypassAll: return "已关闭解密"
+        case .userHostList: return "手动直通"
+        case .certificatePinning: return "证书固定"
+        case .tlsHandshakeFailed: return "客户端拒绝证书"
+        case .forcedHTTP2: return "强制 h2"
+        case .caNotTrusted: return "证书未受信任"
+        case .frontendExhausted: return "TLS 前端创建失败"
+        case .oversized: return "内容超限"
+        case .protocolError: return "协议无法解析"
+        case .upstream: return "上游连接中断"
+        case .unknown: return "未知原因"
+        }
+    }
+}
+
+// MARK: - 敏感头遮盖
+
+/// 认证 / 会话类头默认遮盖。
+/// 抓包数据是明文落盘的，屏幕上随便一扫就能看到别人的 token 和 cookie ——
+/// 这个默认值不能是「全部显示」。
+public enum HeaderRedactor {
+
+    /// 值整段遮盖
+    public static let fullyMasked: Set<String> = [
+        "authorization", "proxy-authorization", "cookie", "set-cookie",
+        "x-api-key", "x-auth-token", "x-csrf-token", "x-xsrf-token",
+        "www-authenticate", "proxy-authenticate", "x-session-id"
+    ]
+
+    public static func isSensitive(_ name: String) -> Bool {
+        let n = name.lowercased()
+        if fullyMasked.contains(n) { return true }
+        // token / secret / password / key 这类一律算
+        return n.contains("token") || n.contains("secret") || n.contains("password")
+            || n.contains("api-key") || n.contains("apikey")
+    }
+
+    /// 遮盖后保留一点点特征，方便用户确认「是哪个头」而不是连名字都看不见
+    public static func mask(_ value: String) -> String {
+        if value.isEmpty { return "" }
+        if value.count <= 8 { return "••••" }
+        return "••••••（\(value.count) 字符，已遮盖）"
+    }
+
+    public static func masked(_ headers: [HeaderPair]) -> [HeaderPair] {
+        headers.map { h in
+            isSensitive(h.name) ? HeaderPair(id: h.id, name: h.name, value: mask(h.value)) : h
+        }
+    }
+}
+
 // MARK: - 抓包记录
 
 public struct CapturedFlow: Codable, Identifiable, Hashable {
@@ -52,6 +146,17 @@ public struct CapturedFlow: Codable, Identifiable, Hashable {
     public var status: FlowStatus
     public var errorMessage: String?
     public var note: String?
+
+    // MARK: 去向与完整性标记
+    //
+    // 这三个字段解决的是「界面看不出这条到底解没解开、内容是不是完整的」：
+    // transport     解密的 / 直通的 / 隧道 / 失败
+    // bypassReason  没解开的具体原因（不是一句含糊的话）
+    // truncated     内容被截断，以及原始有多长
+    public var transport: FlowTransport?
+    public var bypassReason: BypassReason?
+    public var responseTruncated: Bool?
+    public var responseFullSize: Int?
 
     // MARK: 摘要标记
     //
@@ -84,6 +189,24 @@ public struct CapturedFlow: Codable, Identifiable, Hashable {
     }
 
     // MARK: 派生属性
+
+    /// 列表上那个小标签：解密 / 直通 / 隧道 / 失败
+    public var transportLabel: String {
+        if let t = transport { return t.label }
+        // 老记录没这个字段：有响应码就当解密了
+        if statusCode != nil { return FlowTransport.decrypted.label }
+        return status == .failed ? FlowTransport.failed.label : ""
+    }
+
+    /// 没解密时列表上显示的短原因
+    public var bypassLabel: String? {
+        guard transport == .passthrough || transport == .failed else { return nil }
+        if let r = bypassReason { return r.label }
+        return nil
+    }
+
+    /// 内容是否不完整（截断 / 只保留前 N 字节）
+    public var isTruncated: Bool { responseTruncated == true }
 
     public var url: String {
         let defaultPort = (scheme == "https" || scheme == "wss") ? 443 : 80
@@ -183,6 +306,7 @@ public enum FlowFilter: String, CaseIterable, Codable {
     case clientError = "4xx"
     case serverError = "5xx"
     case failed = "失败"
+    case bypassed = "直通"
 
     public func matches(_ flow: CapturedFlow) -> Bool {
         switch self {
@@ -192,6 +316,9 @@ public enum FlowFilter: String, CaseIterable, Codable {
         case .clientError: return (flow.statusCode ?? 0) / 100 == 4
         case .serverError: return (flow.statusCode ?? 0) / 100 == 5
         case .failed: return flow.status == .failed
+        case .bypassed:
+            // 没解密的流量单独可筛：用户想知道「哪些站没抓到内容」时不用一条条翻
+            return flow.transport == .passthrough || flow.transport == .tunnel
         }
     }
 }
@@ -200,13 +327,18 @@ public enum FlowFilter: String, CaseIterable, Codable {
 
 public enum HARExporter {
 
-    public static func export(flows: [CapturedFlow]) -> Data {
+    /// redactSensitive = true 时认证/会话类头的值会被遮盖。
+    /// 导出的是明文文件，默认遮盖是应该的；用户明确要原始值可以关掉。
+    public static func export(flows: [CapturedFlow], redactSensitive: Bool = true) -> Data {
         let entries: [[String: Any]] = flows.map { flow in
+            let reqHeaders = redactSensitive ? HeaderRedactor.masked(flow.requestHeaders) : flow.requestHeaders
+            let respHeaders = redactSensitive ? HeaderRedactor.masked(flow.responseHeaders) : flow.responseHeaders
+
             var request: [String: Any] = [
                 "method": flow.method,
                 "url": flow.url,
                 "httpVersion": "HTTP/1.1",
-                "headers": flow.requestHeaders.map { ["name": $0.name, "value": $0.value] },
+                "headers": reqHeaders.map { ["name": $0.name, "value": $0.value] },
                 "queryString": queryItems(flow.path),
                 "cookies": [],
                 "headersSize": -1,
@@ -219,20 +351,30 @@ public enum HARExporter {
                 ]
             }
 
+            // 截断过的内容不能装作是完整响应：size 报原始大小，text 只放抓到的这一段，
+            // 再用 comment 写清楚。否则拿 HAR 去对数据的人会被坑。
+            let capturedSize = flow.responseBody?.count ?? 0
+            let declaredSize = flow.responseFullSize ?? flow.responseBodySize ?? capturedSize
+
+            var content: [String: Any] = [
+                "size": declaredSize,
+                "mimeType": flow.contentType ?? "application/octet-stream",
+                "text": flow.responseBody.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            ]
+            if flow.isTruncated {
+                content["comment"] = "内容被截断：原始 \(declaredSize) 字节，仅捕获 \(capturedSize) 字节"
+            }
+
             var response: [String: Any] = [
                 "status": flow.statusCode ?? 0,
                 "statusText": HTTPStatusText.text(for: flow.statusCode),
                 "httpVersion": "HTTP/1.1",
-                "headers": flow.responseHeaders.map { ["name": $0.name, "value": $0.value] },
+                "headers": respHeaders.map { ["name": $0.name, "value": $0.value] },
                 "cookies": [],
-                "content": [
-                    "size": flow.responseBody?.count ?? 0,
-                    "mimeType": flow.contentType ?? "application/octet-stream",
-                    "text": flow.responseBody.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                ],
+                "content": content,
                 "redirectURL": flow.headerValue(in: flow.responseHeaders, name: "location") ?? "",
                 "headersSize": -1,
-                "bodySize": flow.responseBody?.count ?? 0
+                "bodySize": declaredSize
             ]
 
             let iso = ISO8601DateFormatter()
@@ -242,7 +384,7 @@ public enum HARExporter {
 
             response["_startedDateTime"] = started
 
-            return [
+            var entry: [String: Any] = [
                 "startedDateTime": started,
                 "time": timeMs,
                 "request": request,
@@ -250,6 +392,12 @@ public enum HARExporter {
                 "cache": [:],
                 "timings": ["send": 0, "wait": timeMs, "receive": 0]
             ]
+            var comments: [String] = []
+            if let t = flow.transport, t != .decrypted { comments.append(t.label) }
+            if let b = flow.bypassLabel { comments.append(b) }
+            if let note = flow.note, !note.isEmpty { comments.append(note) }
+            if !comments.isEmpty { entry["comment"] = comments.joined(separator: "；") }
+            return entry
         }
 
         let har: [String: Any] = [

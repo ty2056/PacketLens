@@ -132,8 +132,10 @@ final class AppModel: ObservableObject {
         reload()
     }
 
-    func exportHAR() -> URL? {
-        let data = HARExporter.export(flows: filteredFlows)
+    /// 导出 HAR。默认把 Authorization / Cookie 这类头遮掉 —— 导出的是明文文件，
+    /// 随手发给别人就泄一串 token。用户明确要原始值可以关掉。
+    func exportHAR(redactSensitive: Bool = true) -> URL? {
+        let data = HARExporter.export(flows: filteredFlows, redactSensitive: redactSensitive)
         let name = "packetlens-\(Int(Date().timeIntervalSince1970)).har"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
         do {

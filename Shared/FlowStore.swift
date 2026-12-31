@@ -29,6 +29,19 @@ public final class FlowStore {
     private let pruneInterval = 100
     private let maxKeptFiles = 2000
 
+    /// 记录保留天数。抓包内容里有 token / cookie / 请求体，
+    /// 没有上限的留存就是一份躺着不动的凭据库。默认 7 天，可在设置里改。
+    public static let retainDaysKey = "packetlens.retainDays"
+    public static var retainDays: Int {
+        let v = UserDefaults.standard.integer(forKey: retainDaysKey)
+        return v == 0 ? 7 : max(1, v)
+    }
+
+    /// 记录文件的写盘选项：加密到「首次解锁后可读」。
+    /// 不用 completeFileProtection（设备一锁屏扩展就写不进去，后台抓包直接断）。
+    private static let writeOptions: Data.WritingOptions =
+        [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+
     /// 所有可写的根目录：写入时全部写一遍
     public let writeTargets: [URL]
     /// 所有可读的根目录：读取时取并集
@@ -141,7 +154,7 @@ public final class FlowStore {
             guard let self = self else { return }
             for root in targets {
                 let url = root.appendingPathComponent("flows", isDirectory: true).appendingPathComponent(name)
-                try? data.write(to: url, options: .atomic)
+                try? data.write(to: url, options: Self.writeOptions)
             }
             self.writeCount += 1
             // 写扇出到多个目录，占空间是过去的几倍，必须有人管回收
@@ -156,7 +169,7 @@ public final class FlowStore {
         let name = fileName(for: flow)
         for root in writeTargets {
             let url = root.appendingPathComponent("flows", isDirectory: true).appendingPathComponent(name)
-            try? data.write(to: url, options: .atomic)
+            try? data.write(to: url, options: Self.writeOptions)
         }
     }
 
@@ -169,7 +182,7 @@ public final class FlowStore {
             let url = dir.appendingPathComponent(fileName(for: flow))
             if !overwrite && fm.fileExists(atPath: url.path) { continue }
             guard let data = try? JSONEncoder().encode(flow) else { continue }
-            try? data.write(to: url, options: .atomic)
+            try? data.write(to: url, options: Self.writeOptions)
         }
     }
 
@@ -278,17 +291,33 @@ public final class FlowStore {
         return total
     }
 
-    /// 清理最旧的记录，保持每个落点都不超量
+    /// 清理：先删超过保留期的，再按数量截断。
+    /// 文件名以毫秒时间戳开头，看名字就知道多老，不用去读每个文件的属性。
     public func pruneIfNeeded(maxCount: Int = 3000) {
+        let cutoffMs = Int(Date().addingTimeInterval(-Double(Self.retainDays) * 86_400)
+            .timeIntervalSince1970 * 1000)
+
         for root in writeTargets {
             let dir = flowsDirectory(in: root)
             guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { continue }
-            let files = names.filter { $0.hasSuffix(".json") }.sorted(by: >)
+
+            for name in names where name.hasSuffix(".json") {
+                guard let ms = timestampPrefix(of: name), ms < cutoffMs else { continue }
+                try? fm.removeItem(at: dir.appendingPathComponent(name))
+            }
+
+            guard let after = try? fm.contentsOfDirectory(atPath: dir.path) else { continue }
+            let files = after.filter { $0.hasSuffix(".json") }.sorted(by: >)
             guard files.count > maxCount else { continue }
             for name in files.dropFirst(maxCount) {
                 try? fm.removeItem(at: dir.appendingPathComponent(name))
             }
         }
+    }
+
+    private func timestampPrefix(of fileName: String) -> Int? {
+        guard let dash = fileName.firstIndex(of: "-") else { return nil }
+        return Int(fileName[fileName.startIndex..<dash])
     }
 
     // MARK: - 变更通知

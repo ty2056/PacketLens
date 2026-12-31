@@ -12,6 +12,9 @@ struct FlowDetailView: View {
     @State private var loadNote: String?
     @State private var tab: Int = 0
     @State private var copied = false
+    /// 认证/会话类头默认遮盖，点一下才展开
+    @State private var revealSecrets = false
+    @AppStorage("pl.redactHeaders") private var redactHeaders = true
 
     private let tabs = ["概览", "请求头", "请求体", "响应头", "响应体"]
 
@@ -148,6 +151,36 @@ struct FlowDetailView: View {
                     .foregroundColor(.red)
             }
 
+            if display.isTruncated {
+                HStack(alignment: .top, spacing: 5) {
+                    Image(systemName: "scissors")
+                        .font(.system(size: 10))
+                    Text("内容被截断：只保留了前面 \(display.responseBody?.count ?? 0) 字节"
+                         + (display.responseFullSize.map { "（原始 \($0) 字节）" } ?? "")
+                         + "。导出的 HAR 里也会这么标。")
+                        .font(.system(size: 10))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .foregroundColor(Color(red: 0.95, green: 0.70, blue: 0.30))
+            }
+
+            if let t = display.transport, t != .decrypted {
+                HStack(spacing: 6) {
+                    Text(t.label)
+                        .font(.system(size: 10, weight: .semibold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color(white: 0.18))
+                        .cornerRadius(4)
+                    if let reason = display.bypassLabel {
+                        Text(reason)
+                            .font(.system(size: 10))
+                    }
+                    Spacer(minLength: 0)
+                }
+                .foregroundColor(.secondary)
+            }
+
             if let note = display.note {
                 Text(note)
                     .font(.system(size: 11))
@@ -266,20 +299,41 @@ struct FlowDetailView: View {
                     .foregroundColor(.secondary)
             } else {
                 VStack(alignment: .leading, spacing: 8) {
+                    if redactHeaders && headers.contains(where: { HeaderRedactor.isSensitive($0.name) }) {
+                        HStack(spacing: 6) {
+                            Image(systemName: revealSecrets ? "eye.slash" : "eye")
+                                .font(.system(size: 10))
+                            Text(revealSecrets ? "遮盖认证头" : "显示认证头")
+                                .font(.system(size: 11))
+                            Spacer(minLength: 0)
+                        }
+                        .foregroundColor(.plAccent)
+                        .contentShape(Rectangle())
+                        .onTapGesture { revealSecrets.toggle() }
+                    }
+
                     ForEach(headers) { h in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(h.name)
                                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                                 .foregroundColor(.plAccent)
-                            Text(h.value)
+                            Text(displayValue(h))
                                 .font(.system(size: 12, design: .monospaced))
-                                .foregroundColor(.primary)
+                                .foregroundColor(masked(h) ? .secondary : .primary)
                                 .textSelection(.enabled)
                         }
                     }
                 }
             }
         }
+    }
+
+    private func masked(_ h: HeaderPair) -> Bool {
+        redactHeaders && HeaderRedactor.isSensitive(h.name) && !revealSecrets
+    }
+
+    private func displayValue(_ h: HeaderPair) -> String {
+        masked(h) ? HeaderRedactor.mask(h.value) : h.value
     }
 
     @ViewBuilder
@@ -328,11 +382,11 @@ struct FlowDetailView: View {
         case 0:
             return "\(display.method) \(display.url)"
         case 1:
-            return display.requestHeaders.map { "\($0.name): \($0.value)" }.joined(separator: "\n")
+            return display.requestHeaders.map { "\($0.name): \(displayValue($0))" }.joined(separator: "\n")
         case 2:
             return display.prettyBody(display.requestBody)
         case 3:
-            return display.responseHeaders.map { "\($0.name): \($0.value)" }.joined(separator: "\n")
+            return display.responseHeaders.map { "\($0.name): \(displayValue($0))" }.joined(separator: "\n")
         default:
             return display.prettyBody(display.responseBody)
         }

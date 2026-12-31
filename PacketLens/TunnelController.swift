@@ -16,6 +16,13 @@ final class TunnelController: ObservableObject {
     @Published var caFingerprint = ""
     @Published var caCreatedAt: Date?
 
+    /// 最近一次成功从扩展同步到记录的时间。
+    /// 记录是跨进程拉的（两个沙箱容器不共享目录），界面上必须能看出这份数据有多新，
+    /// 否则用户分不清「真的没流量」和「同步断了停在旧数据上」。
+    @Published var lastSyncAt: Date?
+    /// 最近一次同步拿到的条数（0 = 扩展里也没有新东西）
+    @Published var lastSyncCount = 0
+
     /// 根证书信息：DER + SHA-256 指纹 + 生成时间
     struct CAAsset {
         var der: Data
@@ -154,6 +161,7 @@ final class TunnelController: ObservableObject {
     /// 记录一律走 provider message：主 App 定时向扩展要，扩展 encode 成 JSON 回传。
     private func startPullLoop() {
         guard pullTimer == nil else { return }
+        Task { [weak self] in await self?.pushRetainDays() }
         let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
             guard let self = self, !self.pulling else { return }
             self.pulling = true
@@ -199,6 +207,9 @@ final class TunnelController: ObservableObject {
         var httpsError: String?
         var caSuspect = false
         var caFingerprint = ""
+        var extensionCount = 0
+        var appCount = 0
+        var bypassCountReported = 0
         var lines: [String] = []
     }
 
@@ -222,9 +233,18 @@ final class TunnelController: ObservableObject {
             }
             let flowCount = obj["flows"] as? Int ?? 0
             let localCount = FlowStore.shared.countAll()
-            result.lines.append("扩展已记录：\(flowCount) 条，App 可见：\(localCount) 条")
+            result.extensionCount = flowCount
+            result.appCount = localCount
+
+            // 记录是自动同步的（每 2 秒一次），这里显示的是「扩展到 App 的链路通不通」，
+            // 不再让用户手动点按钮去搬数据。
             if flowCount > 0 && localCount == 0 {
-                result.lines.append("存储不互通：点「从扩展同步记录」把数据拉过来")
+                result.lines.append("记录：扩展已有 \(flowCount) 条，App 还没同步到（正在自动同步，稍等几秒）")
+            } else if let last = lastSyncAt {
+                let ago = Int(Date().timeIntervalSince(last))
+                result.lines.append("记录：扩展 \(flowCount) 条 / App \(localCount) 条，最近同步 \(ago) 秒前")
+            } else {
+                result.lines.append("记录：扩展 \(flowCount) 条 / App \(localCount) 条，尚未同步")
             }
             result.caSuspect = obj["caSuspect"] as? Bool ?? false
             if let fp = obj["caFingerprint"] as? String, !fp.isEmpty {
@@ -232,7 +252,8 @@ final class TunnelController: ObservableObject {
                 result.lines.append("根证书指纹：\(fp.prefix(23))…")
             }
             if result.caSuspect {
-                result.lines.append("根证书可能未被信任：已全局直通（装好证书后点「重新尝试解密」）")
+                // 只是诊断结论，不再是「全局直通」——全局直通早就废掉了
+                result.lines.append("根证书疑似未被信任：多个域名同时解密失败（只是提示，其他域名照常解密；装好证书后点「重新尝试解密」）")
             }
             if let frontends = obj["frontends"] as? Int, frontends > 0 {
                 result.lines.append("解密前端：\(frontends) 个域名")
@@ -241,7 +262,14 @@ final class TunnelController: ObservableObject {
                 result.lines.append("异常：隧道收到 \(stray) 个 IP 包（路由排除没生效）")
             }
             if let failed = obj["failedHosts"] as? [String: Int], !failed.isEmpty {
-                result.lines.append("解密失败域名：\(failed.count) 个")
+                result.lines.append("解密失败域名：\(failed.count) 个（这些域名已单独转直通，不影响别的域名）")
+            }
+            if let reasons = obj["bypassReasons"] as? [String: String], !reasons.isEmpty {
+                let top = reasons.sorted { $0.key < $1.key }
+                    .prefix(3)
+                    .map { "\($0.key)→\($0.value)" }
+                    .joined(separator: "、")
+                result.lines.append("直通中：\(top)")
             }
         } else {
             result.lines.append("扩展：没有响应（扩展进程没起来，或起来后崩了）")
@@ -319,9 +347,11 @@ final class TunnelController: ObservableObject {
     @discardableResult
     func pullSummaries(pageSize: Int = 200, maxPages: Int = 3) async -> Int {
         var total = 0
+        var responded = false
 
         for page in 0..<maxPages {
             guard let data = await sendMessage("flowsum:\(pageSize):\(page * pageSize)") else { break }
+            responded = true
             guard let flows = try? JSONDecoder().decode([CapturedFlow].self, from: data),
                   !flows.isEmpty else { break }
 
@@ -352,6 +382,15 @@ final class TunnelController: ObservableObject {
 
         if total > 0 {
             FlowStore.shared.notifyUpdate()
+        }
+
+        // 只有扩展真的回了话才更新同步时间。
+        // 扩展没响应时把时间刷新掉，等于给用户一个「刚刚同步过」的假象。
+        if responded {
+            DispatchQueue.main.async {
+                self.lastSyncAt = Date()
+                self.lastSyncCount = total
+            }
         }
         return total
     }
@@ -417,6 +456,11 @@ final class TunnelController: ObservableObject {
             self.caCreatedAt = asset.createdAt
         }
         return asset
+    }
+
+    /// 把「保留几天」同步给扩展，让两边按同一个策略清理
+    func pushRetainDays() async {
+        _ = await sendMessage("retain:\(FlowStore.retainDays)")
     }
 
     func addBypass(_ host: String) async {

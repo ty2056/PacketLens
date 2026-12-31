@@ -11,10 +11,15 @@ struct FlowListView: View {
     @State private var shareURL: URL?
     @State private var showShare = false
 
+    /// 覆盖范围的说明只自动出现一次。写在设置页深处没人看，
+    /// 用户第一次发现「某个 App 抓不到」就该知道这是能力边界，不是它坏了。
+    @AppStorage("pl.coverageNoticeDismissed") private var coverageNoticeDismissed = false
+
     var body: some View {
         NavigationView {
             VStack(spacing: 0) {
                 statusBar
+                if !coverageNoticeDismissed { coverageNotice }
                 searchBar
                 filterBar
                 Divider().background(Color(white: 0.2))
@@ -129,6 +134,33 @@ struct FlowListView: View {
             return String(format: "%.0fK", Double(bytes) / 1024)
         }
         return "\(bytes)B"
+    }
+
+    // MARK: - 覆盖范围提示
+
+    private var coverageNotice: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "info.circle")
+                .font(.system(size: 12))
+                .foregroundColor(.plAccent)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("能看到走系统代理的 HTTP/HTTPS。强制 HTTP/2、证书固定、自带网络栈的 App 抓不到，它们会标成「直通」出现在列表里，不是漏记。")
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            Button {
+                coverageNoticeDismissed = true
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Color(white: 0.1))
     }
 
     // MARK: - 搜索
@@ -274,12 +306,28 @@ struct FlowRow: View {
                     Text("\(code)")
                         .font(.system(size: 12, weight: .semibold, design: .monospaced))
                         .foregroundColor(codeColor(code))
+                } else if let t = flow.transport, t == .passthrough || t == .tunnel {
+                    // 直通/隧道不是「失败」，它只是没解密。混在 ERR 里会让人以为抓包坏了。
+                    Text(t.label)
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundColor(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(Color(white: 0.16))
+                        .cornerRadius(4)
                 } else if flow.status == .failed {
                     Text("ERR")
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
                         .foregroundColor(.red)
                 } else {
                     ProgressView().scaleEffect(0.6)
+                }
+
+                if let reason = flow.bypassLabel {
+                    Text(reason)
+                        .font(.system(size: 8))
+                        .foregroundColor(Color(white: 0.45))
+                        .lineLimit(1)
                 }
 
                 if let d = flow.durationMs {

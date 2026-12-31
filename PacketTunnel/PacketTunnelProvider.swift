@@ -227,6 +227,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 "bypassHosts": snapshot.bypassHosts,
                 "failedHosts": snapshot.failedHosts,
                 "caSuspect": snapshot.caSuspectedUntrusted,
+                "bypassReasons": snapshot.bypassReasons,
                 "frontends": snapshot.frontends,
                 "caFingerprint": caFingerprint,
                 "strayPackets": strayPackets
@@ -285,6 +286,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         case "reasons":
             let payload = TLSFrontendManager.shared.reasons()
             completionHandler?(try? JSONSerialization.data(withJSONObject: payload))
+
+        // 保留天数由主 App 下发：扩展和主 App 是两个进程，各自的 UserDefaults 不互通，
+        // 不同步的话用户在设置里改成 30 天，扩展仍然按自己的默认值清理记录。
+        case "retain":
+            if parts.count > 1, let days = Int(parts[1]), days > 0 {
+                UserDefaults.standard.set(days, forKey: FlowStore.retainDaysKey)
+                FlowStore.shared.pruneIfNeeded()
+            }
+            completionHandler?(Data("ok".utf8))
 
         case "clear":
             FlowStore.shared.clear()

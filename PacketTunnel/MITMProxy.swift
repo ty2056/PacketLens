@@ -221,15 +221,17 @@ final class MITMPlainSession {
         tunnelPort = hp.port
 
         if TLSFrontendManager.shared.shouldPassthrough(hp.host) {
-            os_log("直通 %{public}@:%{public}@", log: mitmLog, type: .info, hp.host, String(hp.port))
-            recordPassthrough(host: hp.host, port: Int(hp.port), reason: "该域名已转直通，或根证书未信任")
+            let kind = TLSFrontendManager.shared.bypassReasonFor(hp.host) ?? .unknown
+            os_log("直通 %{public}@:%{public}@ (%{public}@)", log: mitmLog, type: .info,
+                   hp.host, String(hp.port), kind.label)
+            recordPassthrough(host: hp.host, port: Int(hp.port), kind: kind)
             beginPassthrough()
             return
         }
 
         guard let tlsPort = TLSFrontendManager.shared.frontendPort(for: hp.host) else {
             os_log("无法为 %{public}@ 创建 TLS 前端，降级直通", log: mitmLog, type: .error, hp.host)
-            recordPassthrough(host: hp.host, port: Int(hp.port), reason: "本机签不出证书，已降级直通")
+            recordPassthrough(host: hp.host, port: Int(hp.port), kind: .frontendExhausted)
             beginPassthrough()
             return
         }
@@ -287,7 +289,7 @@ final class MITMPlainSession {
 
     /// 直通也要留一条记录。不然用户看到的是「一条都没有」，
     /// 既不知道流量其实进来了，也不知道是哪个域名没解开、为什么没解开。
-    private func recordPassthrough(host: String, port: Int, reason: String) {
+    private func recordPassthrough(host: String, port: Int, kind: BypassReason) {
         let key = host.lowercased()
 
         Self.passthroughLock.lock()
@@ -303,8 +305,12 @@ final class MITMPlainSession {
 
         var flow = CapturedFlow(scheme: "https", host: key, port: port, path: "/", method: "CONNECT")
         flow.finishedAt = Date()
-        flow.status = .failed
-        flow.note = "未解密（\(reason)）"
+        // 直通不是「失败」：连接本身是通的，只是没有解密。
+        // 标成 failed 会把它算进「异常」统计里，用户会以为抓包出错了。
+        flow.status = .completed
+        flow.transport = .passthrough
+        flow.bypassReason = kind
+        flow.note = "未解密：\(kind.label)"
         FlowStore.shared.write(flow)
     }
 
@@ -325,14 +331,14 @@ final class MITMPlainSession {
         acknowledged = true
 
         let ack = Data("HTTP/1.1 200 Connection Established\r\nProxy-Agent: PacketLens\r\n\r\n".utf8)
-        connection.send(content: ack, completion: .contentProcessed { [weak self] error in
+        connection.send(content: ack) { [weak self] error in
             guard let self = self else { return }
             if error != nil {
                 self.teardown()
                 return
             }
             self.pipeBothWays()
-        })
+        }
     }
 
     // MARK: - 双向转发
@@ -420,6 +426,8 @@ final class TLSFrontendManager {
         var failedHosts: [String: Int]
         var caSuspectedUntrusted: Bool
         var frontends: Int
+        /// 域名 → 直通原因（给界面显示「这个站为什么没解开」）
+        var bypassReasons: [String: String]
     }
 
     private struct Frontend {
@@ -434,6 +442,7 @@ final class TLSFrontendManager {
     private var bypassHosts = Set<String>()
     private var strikes: [String: Int] = [:]
     private var lastReason: [String: String] = [:]
+    private var reasonKinds: [String: BypassReason] = [:]
 
     private var bypassAll = false
     private var caSuspectedUntrusted = false
@@ -453,12 +462,35 @@ final class TLSFrontendManager {
 
     // MARK: - 判定
 
+    /// 是否对该域名走直通。
+    ///
+    /// ⚠️ 这里**不再因为「疑似根证书未被信任」就全局直通**。
+    /// 之前的做法是：10 秒内有 5 个域名解密失败 → 判定证书没被信任 → 全体直通，
+    /// 而且是静默的。后果很坑：一次上游抖动、或者几个做了证书固定的 App 同时失败，
+    /// 就把整机所有 HTTPS 悄悄降级成不解密，用户还以为在抓包，其实一条内容都拿不到。
+    ///
+    /// 现在是按域名各管各的：谁失败谁直通，其余域名照常解密。
+    /// 「根证书疑似未被信任」只作为诊断结论显示出来，不再改动路由。
+    /// 唯一的例外是把阈值降下来——疑似未信任时，一个域名失败一次就转直通，
+    /// 免得用户要等两次握手才恢复网络。
     func shouldPassthrough(_ host: String) -> Bool {
         return queue.sync {
             let key = host.lowercased()
-            if bypassAll || caSuspectedUntrusted { return true }
+            if bypassAll { return true }
             if bypassHosts.contains(key) { return true }
-            return (strikes[key] ?? 0) >= strikesToBypass
+            let limit = caSuspectedUntrusted ? 1 : strikesToBypass
+            return (strikes[key] ?? 0) >= limit
+        }
+    }
+
+    /// 这个域名为什么直通（给界面显示具体原因用）
+    func bypassReasonFor(_ host: String) -> BypassReason? {
+        return queue.sync {
+            let key = host.lowercased()
+            if bypassAll { return .userBypassAll }
+            if bypassHosts.contains(key) { return .userHostList }
+            guard (strikes[key] ?? 0) > 0 else { return nil }
+            return reasonKinds[key] ?? (caSuspectedUntrusted ? .caNotTrusted : .unknown)
         }
     }
 
@@ -492,18 +524,24 @@ final class TLSFrontendManager {
 
     // MARK: - 失败反馈
 
-    func recordFailure(_ host: String, reason: String) {
+    func recordFailure(_ host: String, reason: String, kind: BypassReason = .unknown) {
         queue.async {
             let key = host.lowercased()
             let next = (self.strikes[key] ?? 0) + 1
             self.strikes[key] = next
             self.lastReason[key] = reason
+            // 先记下来的原因更具体（强制 h2 之类），不被后面的泛化原因覆盖
+            if self.reasonKinds[key] == nil { self.reasonKinds[key] = kind }
 
-            if next == self.strikesToBypass {
-                os_log("域名 %{public}@ 连续失败，转直通", log: mitmLog, type: .error, key)
+            let limit = self.caSuspectedUntrusted ? 1 : self.strikesToBypass
+            if next == limit {
+                os_log("域名 %{public}@ 连续失败 %{public}@ 次，该域名转直通",
+                       log: mitmLog, type: .error, key, String(next))
                 self.dropFrontend(key)
             }
 
+            // 这里只做「诊断标记」：不动路由、不取消任何 listener。
+            // 每个域名自己失败自己直通，不影响别的域名继续解密。
             let now = Date()
             self.failureLog.append((key, now))
             self.failureLog.removeAll { now.timeIntervalSince($0.at) > self.caSuspectWindow }
@@ -511,12 +549,8 @@ final class TLSFrontendManager {
             let distinct = Set(self.failureLog.map { $0.host })
             if distinct.count >= self.caSuspectHostCount, !self.caSuspectedUntrusted {
                 self.caSuspectedUntrusted = true
-                os_log("多个域名同时解密失败，判定根证书未被信任，全局转直通",
+                os_log("多个域名同时解密失败：根证书大概率没被信任（仅诊断，不全局降级）",
                        log: mitmLog, type: .error)
-                for (_, frontend) in self.fronts {
-                    frontend.listener.cancel()
-                }
-                self.fronts.removeAll()
             }
         }
     }
@@ -526,6 +560,7 @@ final class TLSFrontendManager {
             let key = host.lowercased()
             self.strikes[key] = 0
             self.lastReason.removeValue(forKey: key)
+            self.reasonKinds.removeValue(forKey: key)
         }
     }
 
@@ -555,6 +590,7 @@ final class TLSFrontendManager {
             bypassHosts.remove(key)
             strikes[key] = 0
             lastReason.removeValue(forKey: key)
+            reasonKinds.removeValue(forKey: key)
         }
     }
 
@@ -564,6 +600,7 @@ final class TLSFrontendManager {
             bypassHosts.removeAll()
             strikes.removeAll()
             lastReason.removeAll()
+            reasonKinds.removeAll()
             failureLog.removeAll()
             caSuspectedUntrusted = false
         }
@@ -571,11 +608,20 @@ final class TLSFrontendManager {
 
     func snapshot() -> Snapshot {
         return queue.sync {
+            var reasonsByHost: [String: String] = [:]
+            for (key, count) in strikes where count > 0 {
+                let kind = reasonKinds[key] ?? (caSuspectedUntrusted ? .caNotTrusted : .unknown)
+                reasonsByHost[key] = kind.label
+            }
+            for key in bypassHosts {
+                reasonsByHost[key] = BypassReason.userHostList.label
+            }
             Snapshot(bypassAll: bypassAll,
                      bypassHosts: bypassHosts.sorted(),
                      failedHosts: strikes.filter { $0.value > 0 },
                      caSuspectedUntrusted: caSuspectedUntrusted,
-                     frontends: fronts.count)
+                     frontends: fronts.count,
+                     bypassReasons: reasonsByHost)
         }
     }
 

@@ -137,7 +137,9 @@ final class HTTPSession {
     private func recordHandshakeFailure(_ reason: String) {
         guard scheme == "https", !gotFirstRequest else { return }
         os_log("会话失败 %{public}@: %{public}@", log: mitmLog, type: .info, host, reason)
-        TLSFrontendManager.shared.recordFailure(host, reason: reason)
+        // 客户端不接受我们签的证书 —— 要么没装根证书，要么这个 App 做了证书固定。
+        // 两种情况从服务端看是一样的，所以给一个中性的原因，别硬判成某一个。
+        TLSFrontendManager.shared.recordFailure(host, reason: reason, kind: .tlsHandshakeFailed)
     }
 
     // MARK: - 读客户端
@@ -181,7 +183,7 @@ final class HTTPSession {
         // 客户端硬发 HTTP/2 前言：这一路我们解不了。
         // 把这个域名记成失败，下一轮这个域名直接走直通，用户不会看到打不开的网站。
         if inbound.count >= 14, inbound.starts(with: Data("PRI * HTTP/2.0".utf8)) {
-            TLSFrontendManager.shared.recordFailure(host, reason: "客户端强制 HTTP/2")
+            TLSFrontendManager.shared.recordFailure(host, reason: "客户端强制 HTTP/2", kind: .forcedHTTP2)
             abandon("客户端强制 HTTP/2，该域名已改为直通")
             return
         }
@@ -220,7 +222,10 @@ final class HTTPSession {
 
         case .fixed(let n):
             guard n <= maxRequestBody else {
-                abandon("请求体过大（\(n) 字节）")
+                // 以前这里直接 502，用户的 App 当场报错、上传断掉。
+                // 现在改成把这条连接降级成原始转发：内容看不到，但业务不断。
+                degradeToRawPipe(kind: .oversized,
+                                 note: "请求体 \(n) 字节超过上限，本条未解析（原始转发）")
                 return
             }
             guard inbound.count >= head.headLength + n else { return }
@@ -240,7 +245,10 @@ final class HTTPSession {
             bodyWasChunked = true
 
         case .untilClose:
-            abandon("请求不带长度标识，无法转发")
+            // HTTP/1.0 那种不带长度的请求：解析器没法界定边界，
+            // 但整条连接照原样转发没有任何问题，不该让用户看到 502。
+            degradeToRawPipe(kind: .protocolError,
+                             note: "请求不带长度标识，本条未解析（原始转发）")
             return
         }
 
@@ -371,7 +379,9 @@ final class HTTPSession {
                 self.upstreamUsable = false
                 // 空闲时上游被对端关掉是常态（keep-alive 超时），这时候没有请求要失败
                 if self.busy {
-                    self.failCurrentRequest("连接上游失败: \(error.localizedDescription)")
+                    self.failCurrentRequest("连接上游失败: \(error.localizedDescription)", kind: .upstream)
+                } else if self.pipeMode {
+                    self.finishClient()
                 }
             case .cancelled:
                 if self.upstream === conn {
@@ -551,6 +561,16 @@ final class HTTPSession {
             record.responseBody = decoded.isEmpty ? nil : decoded
             record.status = .completed
             record.finishedAt = Date()
+            record.transport = .decrypted
+            // 截断不能装作没发生：HAR 和详情页都要能看出「这不是全部」
+            if respTruncated {
+                record.responseTruncated = true
+                if let cl = head.value("content-length"), let declared = Int(cl) {
+                    record.responseFullSize = declared
+                } else {
+                    record.responseFullSize = max(decoded.count, respRaw.count)
+                }
+            }
 
             var notes: [String] = []
             if let encoding = encoding, !encoding.isEmpty {
@@ -593,12 +613,14 @@ final class HTTPSession {
         }
     }
 
-    private func failCurrentRequest(_ message: String) {
+    private func failCurrentRequest(_ message: String, kind: BypassReason = .unknown) {
         os_log("会话失败 %{public}@: %{public}@", log: mitmLog, type: .error, host, message)
 
         if var record = flow {
             record.status = .failed
             record.errorMessage = message
+            record.transport = .failed
+            record.bypassReason = kind
             record.finishedAt = Date()
             FlowStore.shared.write(record)
             FlowStore.shared.notifyUpdate()
@@ -624,8 +646,8 @@ final class HTTPSession {
     }
 
     /// 协议层直接放弃（请求还没成型，不需要走完整的响应流程）
-    private func abandon(_ message: String) {
-        failCurrentRequest(message)
+    private func abandon(_ message: String, kind: BypassReason = .protocolError) {
+        failCurrentRequest(message, kind: kind)
     }
 
     private func handleUpstreamEOF(error: Error?) {
@@ -647,7 +669,7 @@ final class HTTPSession {
             return
         }
 
-        failCurrentRequest(error?.localizedDescription ?? "响应未收完，上游连接已断开")
+        failCurrentRequest(error?.localizedDescription ?? "响应未收完，上游连接已断开", kind: .upstream)
     }
 
     private func finishClient() {
@@ -668,6 +690,45 @@ final class HTTPSession {
         upstreamUsable = false
     }
 
+    // MARK: - 降级成原始转发
+
+    /// 请求解析不了或者太大：不中断连接，改成原始双向转发。
+    /// 业务不断，代价是这条连接不再解析、详情页只有一条说明。
+    private func degradeToRawPipe(kind: BypassReason, note: String) {
+        guard let head = HTTPParser.parseHead(from: inbound),
+              let line = HTTPParser.requestLine(head) else {
+            abandon(note, kind: kind)
+            return
+        }
+
+        var record = CapturedFlow(scheme: scheme, host: host, port: port,
+                                  path: HTTPParser.originForm(line.target),
+                                  method: line.method)
+        record.requestHeaders = head.headers
+        record.transport = .passthrough
+        record.bypassReason = kind
+        record.note = note
+        record.status = .completed      // 连接还在正常转发，只是这条看不到内容
+        record.finishedAt = Date()
+        FlowStore.shared.write(record)
+        FlowStore.shared.notifyUpdate()
+
+        let raw = inbound
+        inbound.removeAll(keepingCapacity: true)
+        pendingRequest = nil
+        busy = false
+        flow = nil
+        pipeMode = true
+        sentContinue = false
+
+        closeUpstream()
+        openUpstream { [weak self] conn in
+            guard let self = self else { return }
+            conn.send(content: raw, completion: .contentProcessed { _ in })
+            self.pumpUpstreamRaw()
+        }
+    }
+
     // MARK: - 双向原始转发（WebSocket）
 
     private func enterPipeMode() {
@@ -677,6 +738,7 @@ final class HTTPSession {
         if var record = flow {
             record.status = .completed
             record.finishedAt = Date()
+            record.transport = .tunnel
             let existing = record.note.map { $0 + "；" } ?? ""
             record.note = existing + "已建立隧道，之后为原始双向转发（不再解析内容）"
             FlowStore.shared.write(record)
